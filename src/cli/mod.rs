@@ -203,7 +203,8 @@ pub fn run(cli: &Cli, service: &CoreService) -> Result<i32, BackendError> {
         }
 
         Commands::Gui => {
-            println!("{}", tr("cmd-gui-pending"));
+            println!("{}", tr("cmd-gui-launching"));
+            crate::gui::launch().map_err(BackendError::Unknown)?;
             Ok(0)
         }
     }

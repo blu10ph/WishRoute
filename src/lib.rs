@@ -14,6 +14,7 @@ pub mod cli;
 pub mod config;
 pub mod elevation;
 pub mod error;
+pub mod gui;
 pub mod i18n;
 pub mod model;
 
