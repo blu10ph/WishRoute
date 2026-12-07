@@ -16,9 +16,10 @@ pub const SUPPORTED_LOCALES: &[&str] = &["en-US", "zh-CN"];
 /// 默认 locale。
 pub const DEFAULT_LOCALE: &str = "zh-CN";
 
-/// Fluent 资源（编译期嵌入）。
-const EN_US: &str = include_str!("locales/en-US/main.ftl");
-const ZH_CN: &str = include_str!("locales/zh-CN/main.ftl");
+/// Fluent 资源（编译期嵌入）。资源同时位于仓库根 `locales/`，
+/// 供 teksilo 的 `tr!` 宏做编译期键校验（见设计文档 §6.3）。
+const EN_US: &str = include_str!("../../locales/en-US/main.ftl");
+const ZH_CN: &str = include_str!("../../locales/zh-CN/main.ftl");
 
 fn resources(lang: &str) -> &'static str {
     match lang {

@@ -1,4 +1,5 @@
 ## WishRoute CLI / GUI 共享消息资源（zh-CN）
+## 位置约定：teksilo 的 tr! 宏在编译期读取 <manifest>/locales/en-US/ 目录做键校验。
 
 app-title = 随心路由 · 网络接口策略管理器
 
@@ -37,7 +38,7 @@ cmd-compensation-succeeded = 已补偿：系统恢复到执行前状态。
 cmd-compensation-failed = 补偿失败：{ $reason }
 cmd-compensation-not-needed = 无需补偿。
 
-cmd-gui-pending = 图形界面尚未接入，将随 Teksilo 集成提供。
+cmd-gui-pending = 图形界面已接入 Teksilo 窗口。
 
 cli-elevation-sudo = 需要管理员权限，请使用 sudo 重新运行此命令。
 gui-elevation-required = 需要管理员权限，将弹出图形授权对话框。
@@ -45,9 +46,11 @@ gui-elevation-required = 需要管理员权限，将弹出图形授权对话框�
 gui-app-title = 随心路由 · 网络接口策略管理器
 gui-interfaces = 网络接口
 gui-default-interface = 默认网络接口
+gui-set-default = 设为默认
 gui-rule-target = 目标 IP / 网段
 gui-rule-interface = 出口接口
 gui-rule-metric = Metric
+gui-rule-id = 规则 ID
 gui-add-rule = 添加规则
 gui-remove-rule = 删除规则
 gui-rules = 目标规则
@@ -58,4 +61,5 @@ gui-status-rule-added = 规则已添加：{ $target } → { $interface }
 gui-status-rule-removed = 规则已删除：{ $rule }
 gui-status-default-changed = 默认接口已切换为 { $interface }
 gui-status-idle = 就绪。
+gui-status-refreshed = 接口列表已刷新。
 gui-unsupported-policy-rule = 当前平台没有独立的策略规则表，将使用静态路由实现。

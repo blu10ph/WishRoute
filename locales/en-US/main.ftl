@@ -1,4 +1,5 @@
 ## WishRoute CLI / GUI 共享消息资源（en-US）
+## 位置约定：teksilo 的 tr! 宏在编译期读取 <manifest>/locales/en-US/ 目录做键校验。
 
 app-title = Network Interface Policy Manager
 
@@ -45,9 +46,11 @@ gui-elevation-required = Administrator privileges are required; a graphical auth
 gui-app-title = Network Interface Policy Manager
 gui-interfaces = Interfaces
 gui-default-interface = Default network interface
+gui-set-default = Set as default
 gui-rule-target = Target IP / CIDR
 gui-rule-interface = Egress interface
 gui-rule-metric = Metric
+gui-rule-id = Rule ID
 gui-add-rule = Add rule
 gui-remove-rule = Remove rule
 gui-rules = Target rules
@@ -58,4 +61,5 @@ gui-status-rule-added = Rule added: { $target } → { $interface }
 gui-status-rule-removed = Rule removed: { $rule }
 gui-status-default-changed = Default interface changed to { $interface }
 gui-status-idle = Ready.
+gui-status-refreshed = Interface list refreshed.
 gui-unsupported-policy-rule = This platform has no policy rule table; static routes are used instead.
