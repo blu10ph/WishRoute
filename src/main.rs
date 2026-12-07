@@ -21,7 +21,7 @@ fn main() {
         .unwrap_or_else(|| DEFAULT_LOCALE.to_string());
     set_lang(&lang);
 
-    let service = CoreService::from_boxed(platform_default_backend());
+    let service = CoreService::new(platform_default_backend());
     match run(&cli, &service) {
         Ok(code) => std::process::exit(code),
         Err(err) => {

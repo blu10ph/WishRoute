@@ -5,7 +5,6 @@
 use clap::{Parser, Subcommand};
 use serde::Serialize;
 
-use crate::backend::contract::NetworkBackend;
 use crate::error::BackendError;
 use crate::i18n::{tr, tr_args};
 use crate::model::{
@@ -69,7 +68,7 @@ pub enum Commands {
 }
 
 /// 执行 CLI 命令，返回进程退出码。
-pub fn run(cli: &Cli, service: &CoreService<dyn NetworkBackend>) -> Result<i32, BackendError> {
+pub fn run(cli: &Cli, service: &CoreService) -> Result<i32, BackendError> {
     if cli.verbose {
         eprintln!("backend: {}", service.capabilities().platform);
     }
@@ -330,13 +329,14 @@ impl StatusOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::contract::NetworkBackend;
     use crate::backend::mock::{MockBackend, MockFault};
     use crate::model::{
-        Capabilities, InterfaceInfo, NetworkSnapshot, TargetType,
+        Capabilities, InterfaceInfo, NetworkSnapshot, StepResult, TargetType,
     };
 
-    fn service() -> CoreService<dyn NetworkBackend> {
-        CoreService::from_boxed(Box::new(MockBackend::demo()))
+    fn service() -> CoreService {
+        CoreService::new(Box::new(MockBackend::demo()))
     }
 
     fn cli(command: Commands) -> Cli {
@@ -489,7 +489,7 @@ mod tests {
             default_interface: None,
             rules: vec![],
         };
-        let svc = CoreService::from_boxed(Box::new(MockBackend::new(snapshot, caps)));
+        let svc = CoreService::new(Box::new(MockBackend::new(snapshot, caps)));
         let code = run(&cli(Commands::SetDefault { interface: "eth0".into() }), &svc).unwrap();
         assert_eq!(code, 3); // StepStatus::Rejected
         assert!(svc.inspect().unwrap().default_interface.is_none());
@@ -509,7 +509,7 @@ mod tests {
             default_interface: None,
             rules: vec![],
         };
-        let svc = CoreService::from_boxed(Box::new(MockBackend::new(snapshot, caps)));
+        let svc = CoreService::new(Box::new(MockBackend::new(snapshot, caps)));
         let code = run(
             &cli(Commands::RuleAdd {
                 target: "10.0.0.0/8".into(),
@@ -539,7 +539,7 @@ mod tests {
                 metric: None,
             },
         ]);
-        let backend = MockBackend::demo().with_fault(MockFault::FailAt(1));
+        let backend = MockBackend::demo().with_fault(MockFault::failing_at(1));
         let report = backend.execute(&plan).unwrap();
         assert!(matches!(
             report.results.as_slice(),
@@ -557,7 +557,7 @@ mod tests {
 
     #[test]
     fn non_convergent_reported_when_readback_fails() {
-        let backend = MockBackend::demo().with_fault(MockFault::NonConvergeAt(0));
+        let backend = MockBackend::demo().with_fault(MockFault::non_converging_at(0));
         let plan = MutationPlan::single(MutationStep::SetDefaultInterface {
             interface: InterfaceId::new("eth0"),
         });
@@ -568,7 +568,8 @@ mod tests {
 
     #[test]
     fn compensation_failure_is_reported() {
-        let backend = MockBackend::demo().with_fault(MockFault::FailCompensation);
+        let backend = MockBackend::demo()
+            .with_fault(MockFault::failing_at(1).with_failed_compensation());
         let plan = MutationPlan::new(vec![
             MutationStep::SetDefaultInterface {
                 interface: InterfaceId::new("eth0"),

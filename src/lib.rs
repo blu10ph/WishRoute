@@ -25,22 +25,17 @@ pub use model::{
 };
 
 /// 核心服务：唯一的逻辑真相来源，CLI 与 GUI 都通过它调用插件。
-pub struct CoreService<B: NetworkBackend + ?Sized> {
-    backend: B,
+///
+/// 持有平台后端的 trait 对象；入口层通过
+/// [`backend::platform_default_backend`]（或测试用 Mock）构造。
+pub struct CoreService {
+    backend: Box<dyn NetworkBackend>,
 }
 
-impl<B: NetworkBackend> CoreService<B> {
-    pub fn new(backend: B) -> Self {
+impl CoreService {
+    pub fn new(backend: Box<dyn NetworkBackend>) -> Self {
         Self { backend }
     }
-}
-
-impl CoreService<dyn NetworkBackend> {
-    /// 以 trait 对象构造（入口层持有的平台后端由工厂返回）。
-    pub fn from_boxed(backend: Box<dyn NetworkBackend>) -> Self {
-        Self { backend: *backend }
-    }
-}
 
     /// 当前平台能力（“查询，不要假设”）。
     pub fn capabilities(&self) -> Capabilities {

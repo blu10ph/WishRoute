@@ -10,15 +10,20 @@ use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH, IP_ADAPTER_UNICAST_ADDRESS_LH,
 };
-use windows_sys::Win32::NetworkManagement::Ndis::{
-    IF_TYPE_ETHERNET_CSMACD, IF_TYPE_IEEE80211, IF_TYPE_SOFTWARE_LOOPBACK, IfOperStatusUp,
-};
+use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows_sys::Win32::Networking::WinSock::{
     AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR, SOCKADDR_IN, SOCKADDR_IN6,
 };
 
+use crate::error::BackendError;
+
 /// GAA_FLAG_INCLUDE_GATEWAYS：请求填充 FirstGatewayAddress 网关列表。
 const GAA_FLAG_INCLUDE_GATEWAYS: u32 = 0x0080;
+
+/// IANA 定义的接口类型编号（SDK IF_TYPE_* 常量）。
+const IF_TYPE_ETHERNET_CSMACD: u32 = 6;
+const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
+const IF_TYPE_IEEE80211: u32 = 71;
 
 /// 单个适配器的观测结果。
 struct AdapterRow {
@@ -138,13 +143,14 @@ fn collect_addresses(first: *mut IP_ADAPTER_UNICAST_ADDRESS_LH) -> Vec<String> {
             let family = unsafe { (*sa).sa_family };
             if family == AF_INET {
                 let sin = sa as *const SOCKADDR_IN;
-                // S_addr 以网络字节序存储，先转回本机序的字节数组。
-                let bytes = unsafe { (*sin).sin_addr.S_un.S_addr }.to_be_bytes();
+                // S_addr 按网络字节序存放在内存中；以本机序读出字节
+                // 即可直接得到 a.b.c.d 的排列。
+                let bytes = unsafe { (*sin).sin_addr.S_un.S_addr }.to_ne_bytes();
                 let ip = Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3]);
                 out.push(format!("{ip}/{}", uc.OnLinkPrefixLength));
             } else if family == AF_INET6 {
                 let sin6 = sa as *const SOCKADDR_IN6;
-                let bytes = unsafe { (*sin6).sin6_addr.Byte };
+                let bytes = unsafe { (*sin6).sin6_addr.u.Byte };
                 let ip = Ipv6Addr::from(bytes);
                 out.push(format!("{ip}/{}", uc.OnLinkPrefixLength));
             }

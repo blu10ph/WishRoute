@@ -25,18 +25,3 @@ pub trait NetworkBackend: Send + Sync {
     /// 执行变更计划，返回逐步结果与补偿状态。
     fn execute(&self, plan: &MutationPlan) -> Result<ExecutionReport, BackendError>;
 }
-
-// 让 `Box<dyn NetworkBackend>` 可直接作为 CoreService 的后端。
-impl<B: NetworkBackend + ?Sized> NetworkBackend for Box<B> {
-    fn capabilities(&self) -> Capabilities {
-        (**self).capabilities()
-    }
-
-    fn inspect(&self) -> Result<NetworkSnapshot, BackendError> {
-        (**self).inspect()
-    }
-
-    fn execute(&self, plan: &MutationPlan) -> Result<ExecutionReport, BackendError> {
-        (**self).execute(plan)
-    }
-}

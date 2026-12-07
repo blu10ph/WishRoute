@@ -11,6 +11,8 @@ pub mod windows_backend;
 pub use contract::NetworkBackend;
 pub use mock::{MockBackend, MockFault};
 
+use crate::error::BackendError;
+
 /// 平台默认后端工厂。
 ///
 /// - Windows：只读自检后端（写路径 Phase 2 接入）。

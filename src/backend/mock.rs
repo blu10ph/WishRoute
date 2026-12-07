@@ -11,16 +11,43 @@ use crate::model::{
 };
 
 /// 注入的故障模式。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MockFault {
-    /// 无故障。
-    None,
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MockFault {
     /// 第 N 步（0 起）执行失败。
-    FailAt(usize),
+    pub fail_at: Option<usize>,
     /// 第 N 步原生调用成功但读回不收敛。
-    NonConvergeAt(usize),
+    pub non_converge_at: Option<usize>,
     /// 补偿失败。
-    FailCompensation,
+    pub fail_compensation: bool,
+}
+
+impl MockFault {
+    /// 无故障。
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// 指定步骤执行失败。
+    pub fn failing_at(step: usize) -> Self {
+        Self {
+            fail_at: Some(step),
+            ..Default::default()
+        }
+    }
+
+    /// 指定步骤读回不收敛。
+    pub fn non_converging_at(step: usize) -> Self {
+        Self {
+            non_converge_at: Some(step),
+            ..Default::default()
+        }
+    }
+
+    /// 在前述故障基础上追加“补偿失败”。
+    pub fn with_failed_compensation(mut self) -> Self {
+        self.fail_compensation = true;
+        self
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -49,7 +76,7 @@ impl MockBackend {
                 rules: snapshot.rules,
                 next_rule_seq: 0,
             }),
-            fault: Mutex::new(MockFault::None),
+            fault: Mutex::new(MockFault::none()),
         }
     }
 
@@ -157,7 +184,7 @@ impl NetworkBackend for MockBackend {
             }
 
             // 注入的执行失败。
-            if fault == MockFault::FailAt(idx) {
+            if fault.fail_at == Some(idx) {
                 results.push(StepResult::Failed {
                     step_index: idx,
                     reason: "injected mock failure".into(),
@@ -209,7 +236,7 @@ impl NetworkBackend for MockBackend {
             match applied_res {
                 Ok(()) => {
                     // 读回验证：注入不收敛故障时报告 NonConvergent。
-                    if fault == MockFault::NonConvergeAt(idx) {
+                    if fault.non_converge_at == Some(idx) {
                         results.push(StepResult::NonConvergent {
                             step_index: idx,
                             reason: "read-back observation did not converge".into(),
@@ -233,7 +260,7 @@ impl NetworkBackend for MockBackend {
         let compensation = if results.iter().any(|r| !r.status().is_success()) {
             if applied.is_empty() {
                 CompensationStatus::NotNeeded
-            } else if fault == MockFault::FailCompensation {
+            } else if fault.fail_compensation {
                 CompensationStatus::Failed {
                     reason: "injected mock compensation failure".into(),
                 }
