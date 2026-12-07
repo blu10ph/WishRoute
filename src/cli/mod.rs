@@ -1,0 +1,589 @@
+//! CLI 入口：clap derive，子命令与核心操作一一对应。
+//!
+//! 输出约定：数据走 stdout，错误与提示走 stderr，任何错误返回非零退出码。
+
+use clap::{Parser, Subcommand};
+use serde::Serialize;
+
+use crate::backend::contract::NetworkBackend;
+use crate::error::BackendError;
+use crate::i18n::{tr, tr_args};
+use crate::model::{
+    CompensationStatus, InterfaceId, MutationPlan, MutationStep, RuleId, StepStatus, Target,
+};
+use crate::{CoreService, ExecutionReport};
+
+/// 跨平台网络接口策略管理器
+#[derive(Parser, Debug)]
+#[command(name = "wishroute", about = "Network interface policy manager", version)]
+pub struct Cli {
+    /// 输出语言（en-US / zh-CN）
+    #[arg(long, global = true)]
+    pub lang: Option<String>,
+
+    /// 输出详细日志
+    #[arg(short, long, global = true)]
+    pub verbose: bool,
+
+    #[command(subcommand)]
+    pub command: Commands,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Commands {
+    /// 列出所有网络接口和当前默认出口
+    List,
+
+    /// 显示当前默认接口和目标规则
+    Status {
+        /// 以 JSON 输出（供脚本消费）
+        #[arg(long)]
+        json: bool,
+    },
+
+    /// 设置默认网络接口
+    SetDefault {
+        /// 接口名称（例如 "wlan0", "Wi-Fi"）
+        interface: String,
+    },
+
+    /// 添加规则：目标 IP/CIDR -> 出口接口
+    RuleAdd {
+        /// 目标 IP 或 CIDR（例如 "10.0.0.0/8"）
+        target: String,
+        /// 出口接口名称
+        interface: String,
+        /// 可选路由 metric
+        #[arg(long)]
+        metric: Option<u32>,
+    },
+
+    /// 删除目标规则
+    RuleRemove {
+        /// 规则 ID（来自 status 输出）
+        rule_id: String,
+    },
+
+    /// 启动图形界面
+    Gui,
+}
+
+/// 执行 CLI 命令，返回进程退出码。
+pub fn run(cli: &Cli, service: &CoreService<dyn NetworkBackend>) -> Result<i32, BackendError> {
+    if cli.verbose {
+        eprintln!("backend: {}", service.capabilities().platform);
+    }
+    match &cli.command {
+        Commands::List => {
+            let snapshot = service.inspect()?;
+            print_interfaces(&snapshot);
+            Ok(0)
+        }
+
+        Commands::Status { json } => {
+            let snapshot = service.inspect()?;
+            if *json {
+                let out = StatusOutput::from_snapshot(&snapshot);
+                println!("{}", serde_json::to_string_pretty(&out).map_err(|e| {
+                    BackendError::Unknown(format!("json encode failed: {e}"))
+                })?);
+            } else {
+                println!(
+                    "{}: {}",
+                    tr("cmd-status-default"),
+                    snapshot
+                        .default_interface
+                        .as_ref()
+                        .map(|i| i.to_string())
+                        .unwrap_or_else(|| tr("cmd-status-default-none"))
+                );
+                print_interfaces(&snapshot);
+                println!("{}", tr("cmd-status-rules"));
+                if snapshot.rules.is_empty() {
+                    println!("  {}", tr("cmd-status-no-rules"));
+                } else {
+                    for rule in &snapshot.rules {
+                        let metric = rule
+                            .metric
+                            .map(|m| format!(" metric {m}"))
+                            .unwrap_or_default();
+                        let state = if rule.enabled {
+                            String::new()
+                        } else {
+                            " [disabled]".to_string()
+                        };
+                        println!(
+                            "  {} -> {}{} [{}]{}",
+                            rule.target.to_canonical_string(),
+                            rule.interface,
+                            metric,
+                            rule.rule_id,
+                            state
+                        );
+                    }
+                }
+            }
+            Ok(0)
+        }
+
+        Commands::SetDefault { interface } => {
+            let snapshot = service.inspect()?;
+            let iface = InterfaceId::new(interface);
+            if snapshot.interface(&iface).is_none() {
+                return Err(BackendError::InterfaceNotFound(iface.to_string()));
+            }
+            let plan = MutationPlan::single(MutationStep::SetDefaultInterface {
+                interface: iface,
+            });
+            let report = service.apply(&plan)?;
+            print_report(&plan, &report);
+            if report.is_success() {
+                if let Some(applied) = plan.steps.first() {
+                    if let MutationStep::SetDefaultInterface { interface } = applied {
+                        println!("{}", tr_args("cmd-set-default-applied", &[("interface", interface.as_str())]));
+                    }
+                }
+            }
+            Ok(report.exit_code())
+        }
+
+        Commands::RuleAdd {
+            target,
+            interface,
+            metric,
+        } => {
+            let target = Target::parse(target)
+                .map_err(|e| BackendError::InvalidTarget(format!("{target}: {e}")))?;
+            let snapshot = service.inspect()?;
+            let iface = InterfaceId::new(interface);
+            if snapshot.interface(&iface).is_none() {
+                return Err(BackendError::InterfaceNotFound(iface.to_string()));
+            }
+            let plan = MutationPlan::single(MutationStep::AddTargetRoute {
+                target,
+                interface: iface,
+                metric: *metric,
+            });
+            let report = service.apply(&plan)?;
+            print_report(&plan, &report);
+            if report.is_success() {
+                if let Some(MutationStep::AddTargetRoute {
+                    target, interface, ..
+                }) = plan.steps.first()
+                {
+                    println!(
+                        "{}",
+                        tr_args("cmd-rule-add-applied", &[
+                            ("target", &target.to_canonical_string()),
+                            ("interface", interface.as_str()),
+                        ])
+                    );
+                }
+            }
+            Ok(report.exit_code())
+        }
+
+        Commands::RuleRemove { rule_id } => {
+            let snapshot = service.inspect()?;
+            let rule_id = RuleId::new(rule_id);
+            if snapshot.rule(&rule_id).is_none() {
+                return Err(BackendError::RuleNotFound(rule_id.to_string()));
+            }
+            let plan = MutationPlan::single(MutationStep::RemoveTargetRoute {
+                rule_id: rule_id.clone(),
+            });
+            let report = service.apply(&plan)?;
+            print_report(&plan, &report);
+            if report.is_success() {
+                println!(
+                    "{}",
+                    tr_args("cmd-rule-remove-applied", &[("rule", rule_id.as_str())])
+                );
+            }
+            Ok(report.exit_code())
+        }
+
+        Commands::Gui => {
+            println!("{}", tr("cmd-gui-pending"));
+            Ok(0)
+        }
+    }
+}
+
+/// 打印接口列表。
+fn print_interfaces(snapshot: &crate::model::NetworkSnapshot) {
+    println!("{}", tr("cmd-list-header"));
+    if snapshot.interfaces.is_empty() {
+        println!("  {}", tr("cmd-list-empty"));
+        return;
+    }
+    for i in &snapshot.interfaces {
+        let state = if i.is_up {
+            tr("cmd-list-up")
+        } else {
+            tr("cmd-list-down")
+        };
+        let default = if i.is_default {
+            format!(" [{}]", tr("cmd-list-default"))
+        } else {
+            String::new()
+        };
+        println!(
+            "  {:<24} {:<10} {:<8} {}{}",
+            i.name,
+            i.kind,
+            state,
+            i.addresses.join(", "),
+            default
+        );
+    }
+}
+
+/// 打印执行报告。
+fn print_report(plan: &MutationPlan, report: &ExecutionReport) {
+    if plan.is_empty() {
+        return;
+    }
+    println!("{}", tr("cmd-report-header"));
+    for r in &report.results {
+        let idx = r.step_index();
+        let step = plan.steps.get(idx).map(|s| s.describe()).unwrap_or_default();
+        let status = match r.status() {
+            StepStatus::Applied => tr("cmd-report-applied"),
+            StepStatus::Failed => tr_args("cmd-report-failed", &[("reason", r.reason().unwrap_or(""))]),
+            StepStatus::Rejected => tr_args("cmd-report-rejected", &[("reason", r.reason().unwrap_or(""))]),
+            StepStatus::NonConvergent => {
+                tr_args("cmd-report-non-convergent", &[("reason", r.reason().unwrap_or(""))])
+            }
+        };
+        println!("  - {step} → {status}");
+    }
+    match &report.compensation {
+        CompensationStatus::NotNeeded => {}
+        CompensationStatus::Succeeded => println!("  {}", tr("cmd-compensation-succeeded")),
+        CompensationStatus::Failed { reason } => println!(
+            "  {}",
+            tr_args("cmd-compensation-failed", &[("reason", reason)])
+        ),
+    }
+}
+
+/// `status --json` 的输出结构（与设计文档 5.2 的示例一致）。
+#[derive(Debug, Serialize)]
+struct StatusOutput {
+    default_interface: Option<String>,
+    interfaces: Vec<InterfaceOut>,
+    rules: Vec<RuleOut>,
+}
+
+#[derive(Debug, Serialize)]
+struct InterfaceOut {
+    name: String,
+    r#type: String,
+    addresses: Vec<String>,
+    is_default: bool,
+    is_up: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct RuleOut {
+    rule_id: String,
+    target: String,
+    interface: String,
+    metric: Option<u32>,
+    enabled: bool,
+}
+
+impl StatusOutput {
+    fn from_snapshot(snapshot: &crate::model::NetworkSnapshot) -> Self {
+        Self {
+            default_interface: snapshot
+                .default_interface
+                .as_ref()
+                .map(|i| i.to_string()),
+            interfaces: snapshot
+                .interfaces
+                .iter()
+                .map(|i| InterfaceOut {
+                    name: i.name.clone(),
+                    r#type: i.kind.clone(),
+                    addresses: i.addresses.clone(),
+                    is_default: i.is_default,
+                    is_up: i.is_up,
+                })
+                .collect(),
+            rules: snapshot
+                .rules
+                .iter()
+                .map(|r| RuleOut {
+                    rule_id: r.rule_id.to_string(),
+                    target: r.target.to_canonical_string(),
+                    interface: r.interface.to_string(),
+                    metric: r.metric,
+                    enabled: r.enabled,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::mock::{MockBackend, MockFault};
+    use crate::model::{
+        Capabilities, InterfaceInfo, NetworkSnapshot, TargetType,
+    };
+
+    fn service() -> CoreService<dyn NetworkBackend> {
+        CoreService::from_boxed(Box::new(MockBackend::demo()))
+    }
+
+    fn cli(command: Commands) -> Cli {
+        Cli {
+            lang: None,
+            verbose: false,
+            command,
+        }
+    }
+
+    fn snap(name: &str, kind: &str) -> InterfaceInfo {
+        InterfaceInfo {
+            id: InterfaceId::new(name),
+            name: name.into(),
+            kind: kind.into(),
+            addresses: vec!["10.0.0.1/24".into()],
+            is_default: false,
+            is_up: true,
+        }
+    }
+
+    #[test]
+    fn list_and_status_succeed() {
+        let svc = service();
+        assert_eq!(run(&cli(Commands::List), &svc).unwrap(), 0);
+        assert_eq!(run(&cli(Commands::Status { json: true }), &svc).unwrap(), 0);
+        assert_eq!(run(&cli(Commands::Status { json: false }), &svc).unwrap(), 0);
+    }
+
+    #[test]
+    fn set_default_roundtrip() {
+        let svc = service();
+        assert_eq!(
+            run(&cli(Commands::SetDefault { interface: "eth0".into() }), &svc).unwrap(),
+            0
+        );
+        let snapshot = svc.inspect().unwrap();
+        assert_eq!(
+            snapshot.default_interface.as_ref().map(|i| i.as_str()),
+            Some("eth0")
+        );
+    }
+
+    #[test]
+    fn set_default_unknown_interface_fails() {
+        let svc = service();
+        let err = run(&cli(Commands::SetDefault { interface: "nope".into() }), &svc).unwrap_err();
+        assert!(matches!(err, BackendError::InterfaceNotFound(_)));
+    }
+
+    #[test]
+    fn rule_add_status_remove_roundtrip() {
+        let svc = service();
+        let code = run(
+            &cli(Commands::RuleAdd {
+                target: "10.0.0.0/8".into(),
+                interface: "eth0".into(),
+                metric: Some(50),
+            }),
+            &svc,
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+
+        let snapshot = svc.inspect().unwrap();
+        assert_eq!(snapshot.rules.len(), 1);
+        let rule = &snapshot.rules[0];
+        assert_eq!(rule.target.to_canonical_string(), "10.0.0.0/8");
+        assert_eq!(rule.interface.as_str(), "eth0");
+        assert_eq!(rule.metric, Some(50));
+
+        // 再加一条单 IP 规则
+        assert_eq!(
+            run(
+                &cli(Commands::RuleAdd {
+                    target: "192.0.2.1".into(),
+                    interface: "eth0".into(),
+                    metric: None,
+                }),
+                &svc
+            )
+            .unwrap(),
+            0
+        );
+
+        // 删除第一条
+        let snapshot = svc.inspect().unwrap();
+        let rule_id = snapshot.rules[0].rule_id.to_string();
+        assert_eq!(
+            run(&cli(Commands::RuleRemove { rule_id }), &svc).unwrap(),
+            0
+        );
+        assert_eq!(svc.inspect().unwrap().rules.len(), 1);
+    }
+
+    #[test]
+    fn rule_add_invalid_target() {
+        let svc = service();
+        let err = run(
+            &cli(Commands::RuleAdd {
+                target: "not-an-ip".into(),
+                interface: "eth0".into(),
+                metric: None,
+            }),
+            &svc,
+        )
+        .unwrap_err();
+        assert!(matches!(err, BackendError::InvalidTarget(_)));
+    }
+
+    #[test]
+    fn rule_add_unknown_interface() {
+        let svc = service();
+        let err = run(
+            &cli(Commands::RuleAdd {
+                target: "10.0.0.0/8".into(),
+                interface: "nope".into(),
+                metric: None,
+            }),
+            &svc,
+        )
+        .unwrap_err();
+        assert!(matches!(err, BackendError::InterfaceNotFound(_)));
+    }
+
+    #[test]
+    fn rule_remove_unknown_rule() {
+        let svc = service();
+        let err = run(
+            &cli(Commands::RuleRemove {
+                rule_id: "mock-999".into(),
+            }),
+            &svc,
+        )
+        .unwrap_err();
+        assert!(matches!(err, BackendError::RuleNotFound(_)));
+    }
+
+    #[test]
+    fn rejected_when_capability_missing() {
+        let caps = Capabilities {
+            can_set_default_route: false,
+            can_add_target_route: true,
+            can_use_policy_rule: false,
+            supported_target_types: vec![TargetType::Ip, TargetType::Cidr],
+            platform: "mock-no-default".into(),
+        };
+        let snapshot = NetworkSnapshot {
+            interfaces: vec![snap("eth0", "ethernet")],
+            default_interface: None,
+            rules: vec![],
+        };
+        let svc = CoreService::from_boxed(Box::new(MockBackend::new(snapshot, caps)));
+        let code = run(&cli(Commands::SetDefault { interface: "eth0".into() }), &svc).unwrap();
+        assert_eq!(code, 3); // StepStatus::Rejected
+        assert!(svc.inspect().unwrap().default_interface.is_none());
+    }
+
+    #[test]
+    fn rejected_when_target_type_unsupported() {
+        let caps = Capabilities {
+            can_set_default_route: true,
+            can_add_target_route: true,
+            can_use_policy_rule: false,
+            supported_target_types: vec![TargetType::Ip],
+            platform: "mock-ip-only".into(),
+        };
+        let snapshot = NetworkSnapshot {
+            interfaces: vec![snap("eth0", "ethernet")],
+            default_interface: None,
+            rules: vec![],
+        };
+        let svc = CoreService::from_boxed(Box::new(MockBackend::new(snapshot, caps)));
+        let code = run(
+            &cli(Commands::RuleAdd {
+                target: "10.0.0.0/8".into(),
+                interface: "eth0".into(),
+                metric: None,
+            }),
+            &svc,
+        )
+        .unwrap();
+        assert_eq!(code, 3);
+        assert!(svc.inspect().unwrap().rules.is_empty());
+    }
+
+    #[test]
+    fn compensation_restores_default_on_mid_plan_failure() {
+        let svc = service();
+        let before = svc.inspect().unwrap().default_interface.clone();
+
+        // 第二步注入失败：第一步已应用，必须回滚。
+        let plan = MutationPlan::new(vec![
+            MutationStep::SetDefaultInterface {
+                interface: InterfaceId::new("eth0"),
+            },
+            MutationStep::AddTargetRoute {
+                target: Target::parse("10.0.0.0/8").unwrap(),
+                interface: InterfaceId::new("eth0"),
+                metric: None,
+            },
+        ]);
+        let backend = MockBackend::demo().with_fault(MockFault::FailAt(1));
+        let report = backend.execute(&plan).unwrap();
+        assert!(matches!(
+            report.results.as_slice(),
+            [StepResult::Applied, StepResult::Failed { .. }]
+        ));
+        assert_eq!(report.compensation, CompensationStatus::Succeeded);
+        assert!(!report.is_success());
+        assert_eq!(report.exit_code(), 5);
+
+        // 状态已回滚到执行前。
+        let snapshot = backend.snapshot();
+        assert_eq!(snapshot.default_interface, before);
+        assert!(snapshot.rules.is_empty());
+    }
+
+    #[test]
+    fn non_convergent_reported_when_readback_fails() {
+        let backend = MockBackend::demo().with_fault(MockFault::NonConvergeAt(0));
+        let plan = MutationPlan::single(MutationStep::SetDefaultInterface {
+            interface: InterfaceId::new("eth0"),
+        });
+        let report = backend.execute(&plan).unwrap();
+        assert!(matches!(report.results.as_slice(), [StepResult::NonConvergent { .. }]));
+        assert_eq!(report.exit_code(), 4);
+    }
+
+    #[test]
+    fn compensation_failure_is_reported() {
+        let backend = MockBackend::demo().with_fault(MockFault::FailCompensation);
+        let plan = MutationPlan::new(vec![
+            MutationStep::SetDefaultInterface {
+                interface: InterfaceId::new("eth0"),
+            },
+            MutationStep::AddTargetRoute {
+                target: Target::parse("10.0.0.0/8").unwrap(),
+                interface: InterfaceId::new("eth0"),
+                metric: None,
+            },
+        ]);
+        let report = backend.execute(&plan).unwrap();
+        assert!(matches!(
+            report.compensation,
+            CompensationStatus::Failed { .. }
+        ));
+        assert_eq!(report.exit_code(), 5);
+    }
+}

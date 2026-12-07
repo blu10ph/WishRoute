@@ -1,0 +1,61 @@
+## WishRoute CLI / GUI 共享消息资源（zh-CN）
+
+app-title = 随心路由 · 网络接口策略管理器
+
+error-permission-denied = 权限不足：需要提权后才能修改网络设置
+error-unsupported-operation = 不支持的操作：{ $detail }
+error-interface-not-found = 接口不存在：{ $detail }
+error-invalid-target = 无效目标：{ $detail }
+error-rule-not-found = 规则不存在：{ $detail }
+error-execution-failed = 执行失败：{ $detail }
+error-non-convergent = 状态未收敛：{ $detail }
+error-plugin-load-failed = 插件加载失败：{ $detail }
+error-abi-mismatch = ABI 版本不匹配：{ $detail }
+error-config-error = 配置错误：{ $detail }
+error-unknown = 未知错误：{ $detail }
+
+cmd-list-header = 网络接口列表
+cmd-list-default = 默认
+cmd-list-up = 已启用
+cmd-list-down = 已断开
+cmd-list-empty = 未找到网络接口。
+
+cmd-status-default = 默认接口
+cmd-status-default-none = （无）
+cmd-status-rules = 目标规则
+cmd-status-no-rules = （暂无目标规则）
+
+cmd-set-default-applied = 默认接口已切换为 { $interface }。
+cmd-rule-add-applied = 规则已添加：{ $target } → { $interface }
+cmd-rule-remove-applied = 规则已删除：{ $rule }
+cmd-report-header = 执行报告
+cmd-report-applied = 已应用
+cmd-report-failed = 失败：{ $reason }
+cmd-report-rejected = 已拒绝：{ $reason }
+cmd-report-non-convergent = 未收敛：{ $reason }
+cmd-compensation-succeeded = 已补偿：系统恢复到执行前状态。
+cmd-compensation-failed = 补偿失败：{ $reason }
+cmd-compensation-not-needed = 无需补偿。
+
+cmd-gui-pending = 图形界面尚未接入，将随 Teksilo 集成提供。
+
+cli-elevation-sudo = 需要管理员权限，请使用 sudo 重新运行此命令。
+gui-elevation-required = 需要管理员权限，将弹出图形授权对话框。
+
+gui-app-title = 随心路由 · 网络接口策略管理器
+gui-interfaces = 网络接口
+gui-default-interface = 默认网络接口
+gui-rule-target = 目标 IP / 网段
+gui-rule-interface = 出口接口
+gui-rule-metric = Metric
+gui-add-rule = 添加规则
+gui-remove-rule = 删除规则
+gui-rules = 目标规则
+gui-refresh = 刷新
+gui-language = 语言
+gui-status-need-elevation = 需要管理员权限才能修改网络设置。
+gui-status-rule-added = 规则已添加：{ $target } → { $interface }
+gui-status-rule-removed = 规则已删除：{ $rule }
+gui-status-default-changed = 默认接口已切换为 { $interface }
+gui-status-idle = 就绪。
+gui-unsupported-policy-rule = 当前平台没有独立的策略规则表，将使用静态路由实现。

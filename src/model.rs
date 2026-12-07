@@ -1,0 +1,389 @@
+//! 核心领域模型：接口、目标规则、变更计划、执行报告。
+//!
+//! 本模块是核心层的“唯一逻辑真相来源”所使用的纯数据类型，
+//! 不含任何平台 `cfg`、UI 字符串或 I/O。
+
+use std::fmt;
+use std::net::IpAddr;
+
+use ipnet::IpNet;
+use serde::{Deserialize, Serialize};
+
+/// 接口标识。核心层使用平台无关的接口名，平台适配层负责名称与
+/// 平台原生索引（例如 Windows 的 InterfaceIndex）之间的映射。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct InterfaceId(pub String);
+
+impl InterfaceId {
+    pub fn new(name: impl Into<String>) -> Self {
+        Self(name.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for InterfaceId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// 规则标识：用于移除目标规则。
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct RuleId(pub String);
+
+impl RuleId {
+    pub fn new(id: impl Into<String>) -> Self {
+        Self(id.into())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for RuleId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// 目标地址类型（与 `Capabilities::supported_target_types` 对应）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TargetType {
+    /// 单个 IP 地址。
+    Ip,
+    /// CIDR 网段。
+    Cidr,
+}
+
+/// 目标：单个 IP 或 CIDR 网段。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Target {
+    Ip(IpAddr),
+    Cidr(IpNet),
+}
+
+impl Target {
+    /// 解析用户输入的 "10.0.0.5" / "10.0.0.0/8"。
+    pub fn parse(input: &str) -> Result<Self, TargetParseError> {
+        let input = input.trim();
+        if input.is_empty() {
+            return Err(TargetParseError::Empty);
+        }
+        if input.contains('/') {
+            let net = input
+                .parse::<IpNet>()
+                .map_err(|e| TargetParseError::InvalidCidr(e.to_string()))?;
+            Ok(Target::Cidr(net))
+        } else {
+            let ip = input
+                .parse::<IpAddr>()
+                .map_err(|e| TargetParseError::InvalidIp(e.to_string()))?;
+            Ok(Target::Ip(ip))
+        }
+    }
+
+    pub fn target_type(&self) -> TargetType {
+        match self {
+            Target::Ip(_) => TargetType::Ip,
+            Target::Cidr(_) => TargetType::Cidr,
+        }
+    }
+
+    /// 规范化的字符串形式，CLI / JSON 输出统一使用。
+    pub fn to_canonical_string(&self) -> String {
+        match self {
+            Target::Ip(ip) => ip.to_string(),
+            Target::Cidr(net) => net.to_string(),
+        }
+    }
+}
+
+impl fmt::Display for Target {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.to_canonical_string())
+    }
+}
+
+/// 目标解析失败。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TargetParseError {
+    Empty,
+    InvalidIp(String),
+    InvalidCidr(String),
+}
+
+impl fmt::Display for TargetParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TargetParseError::Empty => write!(f, "target is empty"),
+            TargetParseError::InvalidIp(e) => write!(f, "invalid IP address: {e}"),
+            TargetParseError::InvalidCidr(e) => write!(f, "invalid CIDR: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for TargetParseError {}
+
+/// 目标规则：把某个目标地址段的流量固定到指定出口接口。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetRule {
+    pub rule_id: RuleId,
+    pub target: Target,
+    pub interface: InterfaceId,
+    pub metric: Option<u32>,
+    /// 规则是否启用。停用的规则保留在配置中但不参与路由表。
+    #[serde(default = "default_enabled")]
+    pub enabled: bool,
+}
+
+fn default_enabled() -> bool {
+    true
+}
+
+/// 网络接口信息。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InterfaceInfo {
+    pub id: InterfaceId,
+    pub name: String,
+    /// 接口类型：wifi / ethernet / loopback / other ...
+    pub kind: String,
+    pub addresses: Vec<String>,
+    pub is_default: bool,
+    pub is_up: bool,
+}
+
+/// 系统网络状态快照。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkSnapshot {
+    pub interfaces: Vec<InterfaceInfo>,
+    pub default_interface: Option<InterfaceId>,
+    pub rules: Vec<TargetRule>,
+}
+
+impl NetworkSnapshot {
+    pub fn interface(&self, id: &InterfaceId) -> Option<&InterfaceInfo> {
+        self.interfaces.iter().find(|i| &i.id == id)
+    }
+
+    pub fn rule(&self, id: &RuleId) -> Option<&TargetRule> {
+        self.rules.iter().find(|r| &r.rule_id == id)
+    }
+}
+
+/// 平台能力声明。遵循 “Query, don't assume”：不支持的请求以类型化错误失败。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Capabilities {
+    pub can_set_default_route: bool,
+    pub can_add_target_route: bool,
+    /// 是否支持类似 Linux `ip rule` 的独立策略规则表。
+    /// Windows / macOS 为 false，核心层据此调整入口措辞与错误码。
+    pub can_use_policy_rule: bool,
+    pub supported_target_types: Vec<TargetType>,
+    /// 平台名称，用于 CLI / GUI 展示。
+    pub platform: String,
+}
+
+impl Default for Capabilities {
+    fn default() -> Self {
+        Self {
+            can_set_default_route: false,
+            can_add_target_route: false,
+            can_use_policy_rule: false,
+            supported_target_types: vec![TargetType::Ip, TargetType::Cidr],
+            platform: "unknown".into(),
+        }
+    }
+}
+
+impl Capabilities {
+    pub fn supports_target(&self, target: &Target) -> bool {
+        self.supported_target_types.contains(&target.target_type())
+    }
+}
+
+/// 一个可检查的变更步骤。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MutationStep {
+    /// 切换默认路由到指定接口。
+    SetDefaultInterface { interface: InterfaceId },
+    /// 为目标地址/网段添加一条绑定到指定接口的路由。
+    AddTargetRoute {
+        target: Target,
+        interface: InterfaceId,
+        metric: Option<u32>,
+    },
+    /// 移除一条已存在的目标规则。
+    RemoveTargetRoute { rule_id: RuleId },
+}
+
+impl MutationStep {
+    /// 步骤的简述，用于报告与日志。
+    pub fn describe(&self) -> String {
+        match self {
+            MutationStep::SetDefaultInterface { interface } => {
+                format!("set default interface -> {interface}")
+            }
+            MutationStep::AddTargetRoute {
+                target,
+                interface,
+                metric,
+            } => match metric {
+                Some(m) => format!("add route {target} -> {interface} (metric {m})"),
+                None => format!("add route {target} -> {interface}"),
+            },
+            MutationStep::RemoveTargetRoute { rule_id } => format!("remove rule {rule_id}"),
+        }
+    }
+
+    /// 反向步骤，用于失败后的补偿。
+    ///
+    /// 仅默认接口切换有精确逆操作；添加/删除路由的补偿由后端
+    /// 使用执行前快照整体恢复，因此这里返回 `None`。
+    pub fn inverse(&self, previous_default: Option<&InterfaceId>) -> Option<MutationStep> {
+        match self {
+            MutationStep::SetDefaultInterface { .. } => previous_default.map(|iface| {
+                MutationStep::SetDefaultInterface {
+                    interface: iface.clone(),
+                }
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// 变更计划：一组有序、可检查的步骤。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct MutationPlan {
+    pub steps: Vec<MutationStep>,
+}
+
+impl MutationPlan {
+    pub fn new(steps: Vec<MutationStep>) -> Self {
+        Self { steps }
+    }
+
+    pub fn single(step: MutationStep) -> Self {
+        Self { steps: vec![step] }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.steps.is_empty()
+    }
+}
+
+/// 单个步骤的执行结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StepResult {
+    /// 已成功应用并通过读回验证。
+    Applied,
+    /// 平台调用失败。
+    Failed { step_index: usize, reason: String },
+    /// 平台不具备该能力，步骤被拒绝。
+    Rejected { step_index: usize, reason: String },
+    /// 原生调用已发出，但读回观测未收敛。
+    NonConvergent { step_index: usize, reason: String },
+}
+
+impl StepResult {
+    pub fn status(&self) -> StepStatus {
+        match self {
+            StepResult::Applied => StepStatus::Applied,
+            StepResult::Failed { .. } => StepStatus::Failed,
+            StepResult::Rejected { .. } => StepStatus::Rejected,
+            StepResult::NonConvergent { .. } => StepStatus::NonConvergent,
+        }
+    }
+
+    pub fn step_index(&self) -> usize {
+        match self {
+            StepResult::Applied => 0,
+            StepResult::Failed { step_index, .. }
+            | StepResult::Rejected { step_index, .. }
+            | StepResult::NonConvergent { step_index, .. } => *step_index,
+        }
+    }
+
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            StepResult::Applied => None,
+            StepResult::Failed { reason, .. }
+            | StepResult::Rejected { reason, .. }
+            | StepResult::NonConvergent { reason, .. } => Some(reason),
+        }
+    }
+}
+
+/// 步骤结果状态，便于 CLI / GUI 统一映射。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StepStatus {
+    Applied,
+    Failed,
+    Rejected,
+    NonConvergent,
+}
+
+impl StepStatus {
+    pub fn is_success(&self) -> bool {
+        matches!(self, StepStatus::Applied)
+    }
+
+    /// 用于 CLI 退出码：0 成功，其余非零。
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            StepStatus::Applied => 0,
+            StepStatus::Rejected => 3,
+            StepStatus::NonConvergent => 4,
+            StepStatus::Failed => 5,
+        }
+    }
+}
+
+/// 补偿执行结果。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CompensationStatus {
+    /// 无需补偿（全部成功）。
+    NotNeeded,
+    /// 补偿成功，系统已恢复到执行前状态。
+    Succeeded,
+    /// 补偿失败，系统处于部分应用状态，必须由用户处理。
+    Failed { reason: String },
+}
+
+/// 执行报告：逐项记录每个步骤的结果，并附带补偿信息。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecutionReport {
+    pub results: Vec<StepResult>,
+    pub compensation: CompensationStatus,
+}
+
+impl ExecutionReport {
+    pub fn new(results: Vec<StepResult>) -> Self {
+        Self {
+            results,
+            compensation: CompensationStatus::NotNeeded,
+        }
+    }
+
+    /// 整体是否成功：所有步骤均为 Applied，且没有失败的补偿。
+    pub fn is_success(&self) -> bool {
+        self.results.iter().all(|r| r.status().is_success())
+            && matches!(self.compensation, CompensationStatus::NotNeeded | CompensationStatus::Succeeded)
+    }
+
+    /// 首个失败步骤的退出码。
+    pub fn exit_code(&self) -> i32 {
+        for result in &self.results {
+            if !result.status().is_success() {
+                return result.status().exit_code();
+            }
+        }
+        match &self.compensation {
+            CompensationStatus::Failed { .. } => 6,
+            _ => 0,
+        }
+    }
+}

@@ -1,0 +1,23 @@
+[package]
+name = "wishroute"
+version = "0.1.0"
+edition = "2024"
+description = "随心路由 · 跨平台网络接口策略管理器"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+ipnet = { version = "2", features = ["serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+toml = "0.8"
+fluent-bundle = "0.16"
+unic-langid = "0.9"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+] }
