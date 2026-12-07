@@ -1,10 +1,10 @@
 //! GUI 入口（Teksilo）：与 CLI 共享同一个 [`CoreService`]、错误语义与 `.ftl` 资源。
 //!
 //! 窗口结构（设计文档 §6.1）：
-//! - 接口状态区：所有网络接口（名称 / 类型 / 地址 / 是否默认出口）。
-//! - 默认接口选择器：下拉选择 + 应用。
-//! - 目标规则区：规则的展示与添加 / 删除。
-//! - 状态栏：最近操作结果，失败时附带结构化原因。
+//! - 接口状态区：每个接口一行（名称 / 类型徽章 / 启停徽章 / 地址 / 默认标记）。
+//! - 默认接口选择器：下拉（随接口列表联动）+ 应用按钮。
+//! - 目标规则区：每行一条规则，行内直接删除。
+//! - 状态栏：最近操作结果，按成功 / 失败着色。
 //!
 //! i18n（设计文档 §6.3）：翻译资源经 `teksilo-i18n` 编译期键校验
 //! （`tr!` 宏在编译期读取 `locales/en-US/` 校验键与参数），
@@ -12,16 +12,29 @@
 
 use std::sync::Arc;
 
+use teksilo::data::ListModel;
 use teksilo::i18n::{I18nConfig, LanguageIdentifier};
 use teksilo::prelude::*;
-use teksilo::widgets::{Button, ComboBox, HStack, Padding, TextWidget, TextInput, VStack};
+use teksilo::widgets::{
+    Badge, Button, ButtonVariant, ComboBox, Divider, Expand, FixedSize, GroupBox, HStack,
+    IconLocation, IconWidget, MinSize, Padding, Repeater, ScrollArea, Spacer, StatusBar,
+    TextWidget, TextInput, VStack,
+};
 
 use crate::error::BackendError;
-use crate::model::{InterfaceId, MutationPlan, MutationStep, NetworkSnapshot, StepStatus, Target};
+use crate::model::{
+    InterfaceId, InterfaceInfo, MutationPlan, MutationStep, StepStatus, Target, TargetRule,
+};
 use crate::CoreService;
 
 /// 支持的界面语言（与 CLI `--lang` 一致）。
 const LOCALES: [&str; 2] = ["zh-CN", "en-US"];
+
+/// 行内小图标（feather 风格线性图标，颜色由主题接管）。
+const SVG_REFRESH: &str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><polyline points='23 4 23 10 17 10'/><path d='M20.49 15a9 9 0 1 1-2.12-9.36L23 10'/></svg>";
+const SVG_PLUS: &str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><line x1='12' y1='5' x2='12' y2='19'/><line x1='5' y1='12' x2='19' y2='12'/></svg>";
+const SVG_TRASH: &str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><polyline points='3 6 5 6 21 6'/><path d='M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2'/></svg>";
+const SVG_CHECK: &str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><polyline points='20 6 9 17 4 12'/></svg>";
 
 /// 启动图形界面。阻塞直到窗口关闭。
 pub fn launch() -> Result<(), String> {
@@ -32,7 +45,7 @@ pub fn launch() -> Result<(), String> {
     let user_locale = config
         .lang
         .as_deref()
-        .map(normalize_for_langid)
+        .map(crate::i18n::normalize_locale)
         .and_then(|l| l.parse::<LanguageIdentifier>().ok());
 
     let i18n = I18nConfig::new()
@@ -46,26 +59,23 @@ pub fn launch() -> Result<(), String> {
         .supported_locales(LOCALES.iter().filter_map(|l| l.parse().ok()));
 
     TeksiloAppBuilder::new()
-        .theme(intui::light())
+        .theme(fluent::light())
         .i18n(i18n)
         .initial_window(
             WindowConfig::new()
                 .title(crate::i18n::tr("gui-app-title"))
-                .size(920, 680)
+                .size(1020, 720)
                 .root(move |tree, _state| tree.add(AppWindow::new(Arc::clone(&service)))),
         )
         .run();
     Ok(())
 }
 
-/// 归一化配置中的语言值（`zh_CN` -> `zh-CN`）。
-fn normalize_for_langid(input: &str) -> String {
-    crate::i18n::normalize_locale(input)
-}
-
 /// 主窗口根部件。
 pub struct AppWindow {
     service: Arc<CoreService>,
+    interfaces_model: ListModel<InterfaceInfo>,
+    rules_model: ListModel<TargetRule>,
     root: Option<WidgetId>,
 }
 
@@ -79,96 +89,289 @@ impl AppWindow {
     pub fn new(service: Arc<CoreService>) -> Self {
         Self {
             service,
+            interfaces_model: ListModel::from_vec(Vec::new()),
+            rules_model: ListModel::from_vec(Vec::new()),
             root: None,
         }
     }
 }
 
+/// 写状态栏：文本 + 语义色。
+fn emit_status(status: &Signal<String>, role: &Signal<TextRole>, text: String, r: TextRole) {
+    status.set(text);
+    role.set(r);
+}
+
+/// 读取系统状态并写入列表模型与信号。
+#[allow(clippy::too_many_arguments)]
+fn refresh_state(
+    service: &CoreService,
+    interfaces_model: &ListModel<InterfaceInfo>,
+    rules_model: &ListModel<TargetRule>,
+    default_name: &Signal<String>,
+    selected: &Signal<Option<InterfaceInfo>>,
+    interfaces_hint: &Signal<String>,
+    rules_hint: &Signal<String>,
+    status: &Signal<String>,
+    status_role: &Signal<TextRole>,
+) {
+    match service.inspect() {
+        Ok(snapshot) => {
+            interfaces_model.replace_all(snapshot.interfaces.clone());
+            rules_model.replace_all(snapshot.rules.clone());
+            let name = snapshot
+                .default_interface
+                .as_ref()
+                .map(|i| i.to_string())
+                .unwrap_or_default();
+            default_name.set(name.clone());
+            let should_reset = match selected.get() {
+                Some(current) => current.name != name,
+                None => true,
+            };
+            if should_reset {
+                selected.set(
+                    snapshot
+                        .interfaces
+                        .iter()
+                        .find(|i| i.name == name)
+                        .cloned(),
+                );
+            }
+            interfaces_hint.set(if snapshot.interfaces.is_empty() {
+                tr!(cmd_list_empty()).resolve_now()
+            } else {
+                String::new()
+            });
+            rules_hint.set(if snapshot.rules.is_empty() {
+                tr!(cmd_status_no_rules()).resolve_now()
+            } else {
+                String::new()
+            });
+        }
+        Err(err) => emit_status(
+            status,
+            status_role,
+            error_text(&err),
+            TextRole::Error,
+        ),
+    }
+}
+
+/// 接口列表的一行。
+fn interface_row(info: &InterfaceInfo) -> Box<dyn Widget> {
+    let kind_badge = Badge::new(lit!(info.kind.clone()));
+    let state_badge = if info.is_up {
+        Badge::new(tr!(cmd_list_up()))
+            .background(SurfaceRole::Sunken)
+            .text_role(TextRole::Success)
+    } else {
+        Badge::new(tr!(cmd_list_down()))
+            .background(SurfaceRole::Sunken)
+            .text_role(TextRole::Error)
+    };
+    let default_badge = if info.is_default {
+        Some(
+            Badge::new(tr!(cmd_list_default()))
+                .background(SurfaceRole::Sunken)
+                .text_role(TextRole::Accent),
+        )
+    } else {
+        None
+    };
+    let addresses = info.addresses.join("   ");
+    let row = HStack::new().spacing(10.0)
+        .child(
+            MinSize::new(200.0, 0.0)
+                .child(TextWidget::new(lit!(info.name.clone())).style(TextStyleRole::BodyBold)),
+        )
+        .child(kind_badge)
+        .child(state_badge)
+        .child_opt(default_badge)
+        .child(
+            Expand::new().child(
+                TextWidget::new(lit!(addresses))
+                    .style(TextStyleRole::Small)
+                    .color(TextRole::Secondary)
+                    .single_line(),
+            ),
+        );
+    Box::new(
+        MinSize::new(0.0, 30.0)
+            .child(Padding::uniform(4.0).child(row)),
+    )
+}
+
+/// 规则列表的一行。
+fn rule_row(
+    rule: &TargetRule,
+    service: &Arc<CoreService>,
+    status: &Signal<String>,
+    status_role: &Signal<TextRole>,
+    refresh: impl Fn() + 'static,
+) -> Box<dyn Widget> {
+    let metric_text = rule
+        .metric
+        .map(|m| format!("metric {m}"))
+        .unwrap_or_default();
+    let rule_id = rule.rule_id.to_string();
+    let interface = rule.interface.to_string();
+    let target = rule.target.to_canonical_string();
+
+    let remove = {
+        let service = Arc::clone(service);
+        let status = status.clone();
+        let status_role = status_role.clone();
+        let rule_id = rule_id.clone();
+        move |_ctx: &mut EventContext| {
+            let plan = MutationPlan::single(MutationStep::RemoveTargetRoute {
+                rule_id: crate::model::RuleId::new(rule_id.clone()),
+            });
+            match service.apply(&plan) {
+                Ok(report) if report.is_success() => emit_status(
+                    &status,
+                    &status_role,
+                    tr!(gui_status_rule_removed(rule = rule_id.clone())).resolve_now(),
+                    TextRole::Success,
+                ),
+                Ok(report) => emit_status(
+                    &status,
+                    &status_role,
+                    report_text(&report),
+                    TextRole::Error,
+                ),
+                Err(err) => emit_status(&status, &status_role, error_text(&err), TextRole::Error),
+            }
+            refresh();
+        }
+    };
+
+    let row = HStack::new().spacing(10.0)
+        .child(
+            MinSize::new(180.0, 0.0)
+                .child(
+                    TextWidget::new(lit!(target))
+                        .style(TextStyleRole::BodyBold)
+                        .single_line(),
+                ),
+        )
+        .child(TextWidget::new(lit!("→")).style(TextStyleRole::Small))
+        .child(
+            MinSize::new(140.0, 0.0)
+                .child(TextWidget::new(lit!(interface)).single_line()),
+        )
+        .child(
+            TextWidget::new(lit!(metric_text))
+                .style(TextStyleRole::Small)
+                .color(TextRole::Secondary),
+        )
+        .child(Spacer::new())
+        .child(
+            TextWidget::new(lit!(rule_id))
+                .style(TextStyleRole::Tiny)
+                .color(TextRole::Secondary),
+        )
+        .child(
+            Button::new(tr!(gui_remove_rule()))
+                .variant(ButtonVariant::Destructive)
+                .icon(
+                    IconWidget::from_svg(SVG_TRASH).icon_size(13.0),
+                    IconLocation::Leading,
+                )
+                .on_activate_fn(remove),
+        );
+    Box::new(
+        MinSize::new(0.0, 34.0)
+            .child(Padding::uniform(4.0).child(row)),
+    )
+}
+
 impl Widget for AppWindow {
     fn build(&mut self, ctx: &mut BuildContext) -> Vec<WidgetId> {
         // ---- 响应式状态（设计文档 §6.2 的信号映射） ----
-        let interfaces: Signal<Vec<crate::model::InterfaceInfo>> = ctx.signal(Vec::new());
-        let rules: Signal<Vec<crate::model::TargetRule>> = ctx.signal(Vec::new());
         let default_name: Signal<String> = ctx.signal(String::new());
-        let selected_interface: Signal<Option<String>> = ctx.signal(None);
-        let status: Signal<String> = ctx.signal(String::new());
+        let selected_interface: Signal<Option<InterfaceInfo>> = ctx.signal(None);
+        let status_text: Signal<String> = ctx.signal(String::new());
+        let status_role: Signal<TextRole> = ctx.signal(TextRole::Secondary);
+        let interfaces_hint: Signal<String> = ctx.signal(String::new());
+        let rules_hint: Signal<String> = ctx.signal(String::new());
         let target_input: Signal<String> = ctx.signal(String::new());
         let interface_input: Signal<String> = ctx.signal(String::new());
         let metric_input: Signal<String> = ctx.signal(String::new());
-        let remove_input: Signal<String> = ctx.signal(String::new());
         let lang_selected: Signal<Option<String>> = ctx.signal(
             // 初始值 = 当前激活 locale，语言框与界面语言保持一致。
             teksilo::i18n::current_locale().map(|s| s.get().to_string()),
         );
 
-        // ---- 刷新：读路径无需提权 ----
-        let refresh = {
+        // 刷新：读路径无需提权。
+        let do_refresh = {
             let service = Arc::clone(&self.service);
-            let interfaces = interfaces.clone();
-            let rules = rules.clone();
+            let interfaces_model = self.interfaces_model.clone();
+            let rules_model = self.rules_model.clone();
             let default_name = default_name.clone();
             let selected = selected_interface.clone();
-            let status = status.clone();
-            move |_ctx: &mut EventContext| {
-                apply_snapshot(
+            let interfaces_hint = interfaces_hint.clone();
+            let rules_hint = rules_hint.clone();
+            let status = status_text.clone();
+            let status_role = status_role.clone();
+            move || {
+                refresh_state(
                     &service,
-                    &interfaces,
-                    &rules,
+                    &interfaces_model,
+                    &rules_model,
                     &default_name,
                     &selected,
+                    &interfaces_hint,
+                    &rules_hint,
                     &status,
+                    &status_role,
                 );
-                status.set(tr!(gui_status_refreshed()).resolve_now());
             }
         };
 
         // 首次构建即加载当前系统状态。
-        apply_snapshot(
-            &self.service,
-            &interfaces,
-            &rules,
-            &default_name,
-            &selected_interface,
-            &status,
+        do_refresh();
+        emit_status(
+            &status_text,
+            &status_role,
+            tr!(gui_status_idle()).resolve_now(),
+            TextRole::Secondary,
         );
-        status.set(tr!(gui_status_idle()).resolve_now());
 
         // ---- 默认接口选择器 ----
         let set_default = {
             let service = Arc::clone(&self.service);
             let selected = selected_interface.clone();
-            let status = status.clone();
-            let interfaces = interfaces.clone();
-            let rules = rules.clone();
-            let default_name = default_name.clone();
+            let status = status_text.clone();
+            let status_role = status_role.clone();
+            let refresh = do_refresh.clone();
             move |_ctx: &mut EventContext| {
-                let Some(name) = selected.get() else {
-                    status.set(tr!(gui_status_idle()).resolve_now());
+                let Some(info) = selected.get() else {
                     return;
                 };
+                let name = info.name.clone();
                 let plan = MutationPlan::single(MutationStep::SetDefaultInterface {
                     interface: InterfaceId::new(name.clone()),
                 });
-                let report = match service.apply(&plan) {
-                    Ok(report) => report,
+                match service.apply(&plan) {
+                    Ok(report) if report.is_success() => emit_status(
+                        &status,
+                        &status_role,
+                        tr!(gui_status_default_changed(interface = name.clone()))
+                            .resolve_now(),
+                        TextRole::Success,
+                    ),
+                    Ok(report) => emit_status(
+                        &status,
+                        &status_role,
+                        report_text(&report),
+                        TextRole::Error,
+                    ),
                     Err(err) => {
-                        status.set(error_text(&err));
-                        return;
+                        emit_status(&status, &status_role, error_text(&err), TextRole::Error)
                     }
-                };
-                if report.is_success() {
-                    status.set(tr!(gui_status_default_changed(interface = name)).resolve_now());
-                } else {
-                    status.set(report_text(&report));
                 }
-                apply_snapshot(
-                    &service,
-                    &interfaces,
-                    &rules,
-                    &default_name,
-                    &selected,
-                    &status,
-                );
+                refresh();
             }
         };
 
@@ -178,21 +381,22 @@ impl Widget for AppWindow {
             let target_input = target_input.clone();
             let interface_input = interface_input.clone();
             let metric_input = metric_input.clone();
-            let status = status.clone();
-            let interfaces = interfaces.clone();
-            let rules = rules.clone();
-            let default_name = default_name.clone();
-            let selected = selected_interface.clone();
+            let status = status_text.clone();
+            let status_role = status_role.clone();
+            let refresh = do_refresh.clone();
             move |_ctx: &mut EventContext| {
                 let target_text = target_input.get();
                 let iface_text = interface_input.get();
                 let target = match Target::parse(&target_text) {
                     Ok(target) => target,
                     Err(err) => {
-                        status.set(tr!(
-                            error_invalid_target(detail = format!("{target_text}: {err}"))
-                        )
-                        .resolve_now());
+                        emit_status(
+                            &status,
+                            &status_role,
+                            tr!(error_invalid_target(detail = format!("{target_text}: {err}")))
+                                .resolve_now(),
+                            TextRole::Error,
+                        );
                         return;
                     }
                 };
@@ -201,167 +405,227 @@ impl Widget for AppWindow {
                     interface: InterfaceId::new(iface_text.clone()),
                     metric: metric_input.get().trim().parse::<u32>().ok(),
                 });
-                let report = match service.apply(&plan) {
-                    Ok(report) => report,
-                    Err(err) => {
-                        status.set(error_text(&err));
-                        return;
+                match service.apply(&plan) {
+                    Ok(report) if report.is_success() => {
+                        emit_status(
+                            &status,
+                            &status_role,
+                            tr!(gui_status_rule_added(
+                                target = target_text.clone(),
+                                interface = iface_text.clone(),
+                            ))
+                            .resolve_now(),
+                            TextRole::Success,
+                        );
+                        target_input.set(String::new());
+                        metric_input.set(String::new());
                     }
-                };
-                if report.is_success() {
-                    status.set(tr!(
-                        gui_status_rule_added(
-                            target = target_text,
-                            interface = iface_text,
-                        )
-                    )
-                    .resolve_now());
-                    target_input.set(String::new());
-                    metric_input.set(String::new());
-                } else {
-                    status.set(report_text(&report));
-                }
-                apply_snapshot(
-                    &service,
-                    &interfaces,
-                    &rules,
-                    &default_name,
-                    &selected,
-                    &status,
-                );
-            }
-        };
-
-        // ---- 删除规则 ----
-        let remove_rule = {
-            let service = Arc::clone(&self.service);
-            let remove_input = remove_input.clone();
-            let status = status.clone();
-            let interfaces = interfaces.clone();
-            let rules = rules.clone();
-            let default_name = default_name.clone();
-            let selected = selected_interface.clone();
-            move |_ctx: &mut EventContext| {
-                let rule_id = remove_input.get();
-                let plan = MutationPlan::single(MutationStep::RemoveTargetRoute {
-                    rule_id: crate::model::RuleId::new(rule_id.clone()),
-                });
-                let report = match service.apply(&plan) {
-                    Ok(report) => report,
+                    Ok(report) => emit_status(
+                        &status,
+                        &status_role,
+                        report_text(&report),
+                        TextRole::Error,
+                    ),
                     Err(err) => {
-                        status.set(error_text(&err));
-                        return;
+                        emit_status(&status, &status_role, error_text(&err), TextRole::Error)
                     }
-                };
-                if report.is_success() {
-                    status.set(tr!(gui_status_rule_removed(rule = rule_id)).resolve_now());
-                    remove_input.set(String::new());
-                } else {
-                    status.set(report_text(&report));
                 }
-                apply_snapshot(
-                    &service,
-                    &interfaces,
-                    &rules,
-                    &default_name,
-                    &selected,
-                    &status,
-                );
+                refresh();
             }
         };
 
         // ---- 语言切换：运行时切换并持久化（设计文档 §6.3） ----
         let on_language = {
-            let status = status.clone();
+            let status_text = status_text.clone();
+            let status_role = status_role.clone();
             move |locale: &String, ctx: &mut EventContext| {
                 ctx.set_locale(locale.clone());
                 let mut config = crate::config::load_config().unwrap_or_default();
                 config.lang = Some(locale.clone());
-                match crate::config::save_config(&config) {
-                    Ok(()) => status.set(String::new()),
-                    Err(err) => status.set(tr!(
-                        error_config_error(detail = err.to_string())
-                    )
-                    .resolve_now()),
+                if let Err(err) = crate::config::save_config(&config) {
+                    emit_status(
+                        &status_text,
+                        &status_role,
+                        tr!(error_config_error(detail = err.to_string())).resolve_now(),
+                        TextRole::Error,
+                    );
                 }
             }
         };
 
-        // ---- 布局（§6.1 三区 + 状态栏） ----
-        let interfaces_text = {
-            let default_name = default_name.clone();
-            interfaces.map(move |rows| format_interfaces(rows, &default_name.get()))
-        };
-        let rules_text = rules.map(|rows| format_rules(rows));
-        let interface_names = interfaces.map(|rows| {
-            let mut names: Vec<String> = rows.iter().map(|i| i.name.clone()).collect();
-            names.sort();
-            names
+        // ---- 行组件工厂 ----
+        let interfaces_repeater = Repeater::new(self.interfaces_model.clone(), |info| {
+            interface_row(info)
         });
+        let rules_repeater = {
+            let service = Arc::clone(&self.service);
+            let status = status_text.clone();
+            let status_role = status_role.clone();
+            let refresh = do_refresh.clone();
+            Repeater::new(self.rules_model.clone(), move |rule| {
+                rule_row(rule, &service, &status, &status_role, refresh.clone())
+            })
+        };
 
+        // ---- 布局（§6.1 三区 + 状态栏，Fluent 预设） ----
+        let platform = self.service.capabilities().platform;
         let language_box =
             ComboBox::new(LOCALES, lang_selected).on_select(on_language);
-        let default_box = ComboBox::new(interface_names.get(), selected_interface.clone())
-            .placeholder(tr!(gui_default_interface()))
-            .on_select({
-                let selected = selected_interface.clone();
-                move |name: &String, _ctx: &mut EventContext| {
-                    selected.set(Some(name.clone()));
-                }
-            });
+        let default_box = ComboBox::from_model(
+            self.interfaces_model.clone(),
+            selected_interface.clone(),
+            |info: &InterfaceInfo| lit!(info.name.clone()),
+        )
+        .placeholder(tr!(gui_default_interface()))
+        .on_select({
+            let selected = selected_interface.clone();
+            move |info: &InterfaceInfo, _ctx: &mut EventContext| {
+                selected.set(Some(info.clone()));
+            }
+        });
 
-        let tree = VStack::new().spacing(8.0)
-            .child(
-                HStack::new().spacing(8.0)
-                    .child(
-                        TextWidget::new(tr!(gui_app_title()))
-                            .style(TextStyleRole::BodyBold),
-                    )
-                    .child(Button::new(tr!(gui_refresh())).on_activate_fn(refresh)),
-            )
-            .child(
-                HStack::new().spacing(8.0)
-                    .child(TextWidget::new(tr!(gui_language())))
-                    .child(language_box),
-            )
-            .child(
-                HStack::new().spacing(8.0)
-                    .child(TextWidget::new(tr!(gui_default_interface())))
-                    .child(default_box)
-                    .child(Button::new(tr!(gui_set_default())).on_activate_fn(set_default)),
-            )
-            .child(TextWidget::new(tr!(gui_interfaces())).style(TextStyleRole::BodyBold))
-            .child(TextWidget::new(lit!("")).text(interfaces_text))
-            .child(TextWidget::new(tr!(gui_rules())).style(TextStyleRole::BodyBold))
-            .child(TextWidget::new(lit!("")).text(rules_text))
-            .child(
-                HStack::new().spacing(8.0)
-                    .child(
-                        TextInput::new(target_input.clone())
-                            .placeholder(tr!(gui_rule_target())),
-                    )
-                    .child(
-                        TextInput::new(interface_input.clone())
-                            .placeholder(tr!(gui_rule_interface())),
-                    )
-                    .child(
-                        TextInput::new(metric_input.clone())
-                            .placeholder(tr!(gui_rule_metric())),
-                    )
-                    .child(Button::new(tr!(gui_add_rule())).on_activate_fn(add_rule)),
-            )
-            .child(
-                HStack::new().spacing(8.0)
-                    .child(
-                        TextInput::new(remove_input.clone())
-                            .placeholder(tr!(gui_rule_id())),
-                    )
-                    .child(Button::new(tr!(gui_remove_rule())).on_activate_fn(remove_rule)),
-            )
-            .child(TextWidget::new(lit!("")).text(status.clone()));
-        let root = ctx.add(Padding::uniform(16.0).child(tree));
-        self.root = Some(root);
-        vec![root]
+        let root = Padding::uniform(20.0).child(
+            VStack::new().spacing(12.0)
+                .child(
+                    // 头部：标题 + 语言 + 刷新
+                    HStack::new().spacing(10.0)
+                        .child(
+                            TextWidget::new(tr!(gui_app_title()))
+                                .style(TextStyleRole::BodyBold),
+                        )
+                        .child(Spacer::new())
+                        .child(TextWidget::new(tr!(gui_language())).style(TextStyleRole::Small))
+                        .child(language_box)
+                        .child(
+                            Button::new(tr!(gui_refresh()))
+                                .variant(ButtonVariant::Tinted)
+                                .icon(
+                                    IconWidget::from_svg(SVG_REFRESH).icon_size(14.0),
+                                    IconLocation::Leading,
+                                )
+                                .on_activate_fn({
+                                    let refresh = do_refresh.clone();
+                                    let status = status_text.clone();
+                                    let status_role = status_role.clone();
+                                    move |_ctx| {
+                                        refresh();
+                                        emit_status(
+                                            &status,
+                                            &status_role,
+                                            tr!(gui_status_refreshed()).resolve_now(),
+                                            TextRole::Secondary,
+                                        );
+                                    }
+                                }),
+                        ),
+                )
+                .child(Divider::new())
+                .child(
+                    // 默认接口选择器
+                    GroupBox::new(tr!(gui_default_interface())).child(
+                        HStack::new().spacing(10.0)
+                            .child(
+                                MinSize::new(240.0, 0.0).child(default_box),
+                            )
+                            .child(
+                                Button::new(tr!(gui_set_default()))
+                                    .variant(ButtonVariant::Filled)
+                                    .icon(
+                                        IconWidget::from_svg(SVG_CHECK).icon_size(14.0),
+                                        IconLocation::Leading,
+                                    )
+                                    .on_activate_fn(set_default),
+                            )
+                            .child(Spacer::new())
+                            .child(
+                                TextWidget::new(lit!(platform.clone()))
+                                    .style(TextStyleRole::Tiny)
+                                    .color(TextRole::Secondary),
+                            ),
+                    ),
+                )
+                .child(
+                    // 接口状态区
+                    GroupBox::new(tr!(gui_interfaces())).child(
+                        VStack::new().spacing(6.0)
+                            .child(
+                                FixedSize::new()
+                                    .width(920.0)
+                                    .height(210.0)
+                                    .child(ScrollArea::new().child(interfaces_repeater)),
+                            )
+                            .child(
+                                TextWidget::new(lit!(""))
+                                    .style(TextStyleRole::Small)
+                                    .color(TextRole::Secondary)
+                                    .text(interfaces_hint.clone()),
+                            ),
+                    ),
+                )
+                .child(
+                    // 目标规则区
+                    GroupBox::new(tr!(gui_rules())).child(
+                        VStack::new().spacing(6.0)
+                            .child(
+                                FixedSize::new()
+                                    .width(920.0)
+                                    .height(150.0)
+                                    .child(ScrollArea::new().child(rules_repeater)),
+                            )
+                            .child(
+                                TextWidget::new(lit!(""))
+                                    .style(TextStyleRole::Small)
+                                    .color(TextRole::Secondary)
+                                    .text(rules_hint.clone()),
+                            ),
+                    ),
+                )
+                .child(
+                    // 添加规则表单
+                    GroupBox::new(tr!(gui_add_rule())).child(
+                        HStack::new().spacing(10.0)
+                            .child(
+                                MinSize::new(220.0, 30.0).child(
+                                    TextInput::new(target_input.clone())
+                                        .placeholder(tr!(gui_rule_target())),
+                                ),
+                            )
+                            .child(
+                                MinSize::new(220.0, 30.0).child(
+                                    TextInput::new(interface_input.clone())
+                                        .placeholder(tr!(gui_rule_interface())),
+                                ),
+                            )
+                            .child(
+                                MinSize::new(140.0, 30.0).child(
+                                    TextInput::new(metric_input.clone())
+                                        .placeholder(tr!(gui_rule_metric())),
+                                ),
+                            )
+                            .child(
+                                Button::new(tr!(gui_add_rule()))
+                                    .variant(ButtonVariant::Filled)
+                                    .icon(
+                                        IconWidget::from_svg(SVG_PLUS).icon_size(14.0),
+                                        IconLocation::Leading,
+                                    )
+                                    .on_activate_fn(add_rule),
+                            ),
+                    ),
+                )
+                .child(
+                    // 状态栏
+                    StatusBar::new().child(
+                        TextWidget::new(lit!(""))
+                            .style(TextStyleRole::Small)
+                            .color(status_role.clone())
+                            .text(status_text.clone()),
+                    ),
+                ),
+        );
+        let root_id = ctx.add(root);
+        self.root = Some(root_id);
+        vec![root_id]
     }
 
     fn layout_response(
@@ -378,95 +642,6 @@ impl Widget for AppWindow {
     fn children(&self) -> Vec<WidgetId> {
         self.root.map(|id| vec![id]).unwrap_or_default()
     }
-}
-
-/// 读取系统状态并写入信号。
-fn apply_snapshot(
-    service: &CoreService,
-    interfaces: &Signal<Vec<crate::model::InterfaceInfo>>,
-    rules: &Signal<Vec<crate::model::TargetRule>>,
-    default_name: &Signal<String>,
-    selected: &Signal<Option<String>>,
-    status: &Signal<String>,
-) {
-    match service.inspect() {
-        Ok(snapshot) => {
-            interfaces.set(snapshot.interfaces.clone());
-            rules.set(snapshot.rules.clone());
-            let name = snapshot
-                .default_interface
-                .as_ref()
-                .map(|i| i.to_string())
-                .unwrap_or_default();
-            default_name.set(name);
-            if selected.get().is_none() {
-                selected.set(snapshot.default_interface.as_ref().map(|i| i.to_string()));
-            }
-        }
-        Err(err) => status.set(error_text(&err)),
-    }
-}
-
-/// 接口列表的多行文本。
-fn format_interfaces(
-    rows: &[crate::model::InterfaceInfo],
-    default_name: &str,
-) -> String {
-    if rows.is_empty() {
-        return tr!(cmd_list_empty()).resolve_now();
-    }
-    let mut lines = Vec::with_capacity(rows.len());
-    for i in rows {
-        let state = if i.is_up {
-            tr!(cmd_list_up()).resolve_now()
-        } else {
-            tr!(cmd_list_down()).resolve_now()
-        };
-        let default_mark = if i.name == default_name {
-            format!(" [{}]", tr!(cmd_list_default()).resolve_now())
-        } else {
-            String::new()
-        };
-        lines.push(format!(
-            "{:<24} {:<10} {:<6} {}{}",
-            i.name,
-            i.kind,
-            state,
-            i.addresses.join(", "),
-            default_mark
-        ));
-    }
-    lines.join("\n")
-}
-
-/// 规则列表的多行文本。
-fn format_rules(rules: &[crate::model::TargetRule]) -> String {
-    if rules.is_empty() {
-        return tr!(cmd_status_no_rules()).resolve_now();
-    }
-    rules
-        .iter()
-        .map(|r| {
-            let metric = r
-                .metric
-                .map(|m| format!(" metric {m}"))
-                .unwrap_or_default();
-            let state = if r.enabled {
-                String::new()
-            } else {
-                " [off]".to_string()
-            };
-            format!(
-                "{} -> {}{} [{}]{}",
-                r.target.to_canonical_string(),
-                r.interface,
-                metric,
-                r.rule_id,
-                state
-            )
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 /// 结构化错误 -> 本地化文本（核心层不持有 UI 字符串，设计文档 §6.3 边界）。
@@ -536,11 +711,6 @@ fn report_text(report: &crate::model::ExecutionReport) -> String {
         }
     }
     lines.join("\n")
-}
-
-/// 供 CLI 的 `gui` 子命令调用；快照类型供测试断言使用。
-pub fn snapshot_of(service: &CoreService) -> Result<NetworkSnapshot, BackendError> {
-    service.inspect()
 }
 
 #[cfg(test)]

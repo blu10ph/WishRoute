@@ -4267,6 +4267,7 @@ dependencies = [
  "teksilo-resources",
  "teksilo-settings",
  "teksilo-text",
+ "teksilo-theme-fluent",
  "teksilo-tokens",
  "teksilo-widgets",
 ]
@@ -4518,6 +4519,18 @@ dependencies = [
  "teksilo-tokens",
  "text-document",
  "text-typeset",
+]
+
+[[package]]
+name = "teksilo-theme-fluent"
+version = "0.32.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41339ad18a452f1467ced161997b24d6660866a7c0af325993c2429b8f086678"
+dependencies = [
+ "teksilo-canvas",
+ "teksilo-core",
+ "teksilo-tokens",
+ "teksilo-widgets",
 ]
 
 [[package]]
