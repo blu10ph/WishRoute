@@ -1,0 +1,133 @@
+# 发布流水线：推送 v* 标签时触发
+# Windows / macOS / Linux 三平台自动编译，产物上传 GitHub Release，
+# 并（可选）把源码与产物同步到 Gitee。
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write # 创建 Release 需要
+
+jobs:
+  build:
+    name: 构建 ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            archive: tar.gz
+          - os: macos-latest
+            target: x86_64-apple-darwin # 在 arm64 机器上交叉编译，产物供 Intel Mac 使用
+            archive: tar.gz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Rust 目标平台
+        run: rustup target add ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: rel-${{ matrix.target }}
+
+      - name: 改用 crates.io 官方源
+        shell: bash
+        run: rm -f .cargo/config.toml
+
+      - name: 安装 Linux GUI 构建依赖
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
+
+      - name: 构建
+        run: cargo build --locked --release --target ${{ matrix.target }}
+
+      - name: 打包
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          NAME="wishroute-${VERSION}-${{ matrix.target }}"
+          mkdir -p dist "pkg/${NAME}"
+          if [ "${{ matrix.archive }}" = "zip" ]; then
+            cp "target/${{ matrix.target }}/release/wishroute.exe" "pkg/${NAME}/wishroute.exe"
+            (cd pkg && 7z a "../dist/${NAME}.zip" "${NAME}")
+          else
+            cp "target/${{ matrix.target }}/release/wishroute" "pkg/${NAME}/wishroute"
+            tar -czf "dist/${NAME}.tar.gz" -C pkg "${NAME}"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  github-release:
+    name: 发布 GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          generate_release_notes: true
+
+  # 可选：同步源码与产物到 Gitee。
+  # 需要在 GitHub 仓库 Settings → Secrets and variables → Actions
+  # 添加密钥 GITEE_TOKEN（Gitee 个人访问令牌，勾选 projects 权限）。
+  # 未配置该密钥时，本作业的各步骤会自动跳过，不影响发布。
+  # 注意：Gitee 仓库路径需与 GitHub 相同（blu10ph/WishRoute），若不同请改下面的地址。
+  gitee-sync:
+    name: 同步到 Gitee
+    needs: github-release
+    runs-on: ubuntu-latest
+    env:
+      GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # 完整历史，供镜像推送
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: dist-*
+          merge-multiple: true
+          path: dist
+
+      - name: 镜像源码分支与标签
+        if: ${{ env.GITEE_TOKEN != '' }}
+        run: |
+          git remote add gitee "https://oauth2:${GITEE_TOKEN}@gitee.com/${GITHUB_REPOSITORY}.git"
+          git push --force gitee --all
+          git push --force gitee --tags
+
+      - name: 创建 Gitee Release 并上传产物
+        if: ${{ env.GITEE_TOKEN != '' }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          # 复用 GitHub Release 的发布说明
+          NOTES=$(curl -sf "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" | jq -r '.body // "Release '"${TAG}"'"' | jq -Rs .)
+          # 若 Gitee 上已存在同名 Release，忽略创建报错，继续走查询与上传
+          curl -sf -X POST "https://gitee.com/api/v5/repos/${GITHUB_REPOSITORY}/releases?access_token=${GITEE_TOKEN}" \
+            -H 'Content-Type: application/json' \
+            -d "{\"tag_name\":\"${TAG}\",\"name\":\"${TAG}\",\"prerelease\":false,\"body\":${NOTES}}" || true
+          ID=$(curl -sf "https://gitee.com/api/v5/repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}?access_token=${GITEE_TOKEN}" | jq -r '.id')
+          for f in dist/*; do
+            echo "上传 ${f}"
+            curl -sf -X POST "https://gitee.com/api/v5/repos/${GITHUB_REPOSITORY}/releases/${ID}/attach_files?access_token=${GITEE_TOKEN}" \
+              -F "file=@${f}"
+          done

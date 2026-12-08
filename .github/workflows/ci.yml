@@ -1,0 +1,56 @@
+# 持续集成：三大平台编译检查（push 到 master / PR 时触发）
+name: CI
+
+on:
+  push:
+    branches: [master]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+  pull_request:
+
+jobs:
+  build:
+    name: 编译 ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+          - os: macos-latest
+            target: aarch64-apple-darwin
+          - os: macos-latest
+            target: x86_64-apple-darwin # 在 arm64 机器上交叉编译，产物供 Intel Mac 使用
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # rustup 会按 rust-toolchain.toml 自动安装 1.90.0；
+      # 这里显式声明编译目标（Intel macOS 是交叉目标，必须显式安装）。
+      - name: 安装 Rust 目标平台
+        run: rustup target add ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ci-${{ matrix.target }}
+
+      # CI 跑在海外，直连 crates.io 比走 rsproxy 镜像更快更稳
+      - name: 改用 crates.io 官方源
+        shell: bash
+        run: rm -f .cargo/config.toml
+
+      # Linux 图形栈（winit / x11rb / wayland）可能需要的系统头文件
+      - name: 安装 Linux GUI 构建依赖
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
+
+      - name: 构建
+        run: cargo build --locked --target ${{ matrix.target }}
+
+      # Intel macOS 目标是交叉编译，测试放到 arm64 本机跑
+      - name: 测试
+        if: runner.os != 'macOS' || matrix.target == 'aarch64-apple-darwin'
+        run: cargo test --locked --target ${{ matrix.target }}
