@@ -112,22 +112,30 @@ jobs:
         if: ${{ env.GITEE_TOKEN != '' }}
         run: |
           git remote add gitee "https://oauth2:${GITEE_TOKEN}@gitee.com/${GITHUB_REPOSITORY}.git"
-          git push --force gitee --all
-          git push --force gitee --tags
+          timeout 600 git push --force gitee --all
+          timeout 600 git push --force gitee --tags
 
+      # 所有 curl 带连接/总超时与重试，防止单条连接僵死导致作业无限挂起
       - name: 创建 Gitee Release 并上传产物
         if: ${{ env.GITEE_TOKEN != '' }}
+        env:
+          CURL: curl -sS --connect-timeout 15 --max-time 300 --retry 3 --retry-delay 5
         run: |
+          set -e
           TAG="${GITHUB_REF_NAME}"
           # 复用 GitHub Release 的发布说明
-          NOTES=$(curl -sf "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" | jq -r '.body // "Release '"${TAG}"'"' | jq -Rs .)
+          NOTES=$($CURL -f "https://api.github.com/repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" | jq -r '.body // empty' | jq -Rs .) || NOTES="\"Release ${TAG}\""
           # 若 Gitee 上已存在同名 Release，忽略创建报错，继续走查询与上传
-          curl -sf -X POST "https://gitee.com/api/v5/repos/${GITHUB_REPOSITORY}/releases?access_token=${GITEE_TOKEN}" \
+          $CURL -f -X POST "https://gitee.com/api/v5/repos/${GITHUB_REPOSITORY}/releases?access_token=${GITEE_TOKEN}" \
             -H 'Content-Type: application/json' \
-            -d "{\"tag_name\":\"${TAG}\",\"name\":\"${TAG}\",\"prerelease\":false,\"body\":${NOTES}}" || true
-          ID=$(curl -sf "https://gitee.com/api/v5/repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}?access_token=${GITEE_TOKEN}" | jq -r '.id')
+            -d "{\"tag_name\":\"${TAG}\",\"name\":\"${TAG}\",\"prerelease\":false,\"body\":${NOTES}}" || echo "创建返回非零（可能已存在），继续查询"
+          ID=$($CURL -f "https://gitee.com/api/v5/repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}?access_token=${GITEE_TOKEN}" | jq -r '.id')
+          if [ -z "$ID" ] || [ "$ID" = "null" ]; then
+            echo "错误：无法获取 Gitee Release id，中止上传"
+            exit 1
+          fi
           for f in dist/*; do
             echo "上传 ${f}"
-            curl -sf -X POST "https://gitee.com/api/v5/repos/${GITHUB_REPOSITORY}/releases/${ID}/attach_files?access_token=${GITEE_TOKEN}" \
+            $CURL -f -X POST "https://gitee.com/api/v5/repos/${GITHUB_REPOSITORY}/releases/${ID}/attach_files?access_token=${GITEE_TOKEN}" \
               -F "file=@${f}"
           done
