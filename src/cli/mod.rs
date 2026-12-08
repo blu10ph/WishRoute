@@ -5,12 +5,71 @@
 use clap::{Parser, Subcommand};
 use serde::Serialize;
 
+use crate::config::{load_config, save_config, PersistedRule};
 use crate::error::BackendError;
 use crate::i18n::{tr, tr_args};
 use crate::model::{
     CompensationStatus, InterfaceId, MutationPlan, MutationStep, RuleId, StepStatus, Target,
 };
 use crate::{CoreService, ExecutionReport};
+
+/// 把配置文件错误转成类型化错误。
+fn config_error(err: Box<dyn std::error::Error>) -> BackendError {
+    BackendError::ConfigError(err.to_string())
+}
+
+/// 把一条规则写入持久化配置（rule-add --save）。
+fn persist_rule(rule: PersistedRule) -> Result<(), BackendError> {
+    let mut config = load_config().map_err(config_error)?;
+    config.upsert_rule(rule);
+    save_config(&config).map_err(config_error)
+}
+
+/// 启用 / 停用持久化规则（设计文档 §6.1）：
+/// - 停用：从系统路由移除（RemoveTargetRoute，按确定性 ID 覆盖全部接口行）；
+/// - 启用：按配置定义重新写入（AddTargetRoute）；
+/// - 只有系统变更成功才持久化意图，失败时配置保持原样，不吞掉失败。
+fn apply_persisted_rule_state(
+    service: &CoreService,
+    target: &str,
+    enabled: bool,
+) -> Result<ExecutionReport, BackendError> {
+    let mut config = load_config().map_err(config_error)?;
+    if !config.set_rule_enabled(target, enabled) {
+        return Err(BackendError::RuleNotFound(format!(
+            "{target} (not persisted; use rule-add --save first)"
+        )));
+    }
+    let parsed = Target::parse(target)
+        .map_err(|e| BackendError::InvalidTarget(format!("{target}: {e}")))?;
+    let plan = if enabled {
+        let steps: Vec<MutationStep> = config
+            .rules
+            .iter()
+            .filter(|r| r.target == target && r.enabled)
+            .map(|r| MutationStep::AddTargetRoute {
+                target: parsed.clone(),
+                interface: InterfaceId::new(r.interface.clone()),
+                metric: r.metric,
+            })
+            .collect();
+        if steps.is_empty() {
+            return Err(BackendError::RuleNotFound(format!(
+                "{target} (no enabled interface binding)"
+            )));
+        }
+        MutationPlan::new(steps)
+    } else {
+        MutationPlan::single(MutationStep::RemoveTargetRoute {
+            rule_id: parsed.rule_id(),
+        })
+    };
+    let report = crate::elevation::run_with_broker(service, &plan)?;
+    if report.is_success() {
+        save_config(&config).map_err(config_error)?;
+    }
+    Ok(report)
+}
 
 /// 跨平台网络接口策略管理器
 #[derive(Parser, Debug)]
@@ -55,6 +114,9 @@ pub enum Commands {
         /// 可选路由 metric
         #[arg(long)]
         metric: Option<u32>,
+        /// 同时持久化到配置文件（可用 rule-enable / rule-disable 管理）
+        #[arg(long)]
+        save: bool,
     },
 
     /// 删除目标规则
@@ -62,6 +124,21 @@ pub enum Commands {
         /// 规则 ID（来自 status 输出）
         rule_id: String,
     },
+
+    /// 启用一条持久化规则（重新写入系统路由）
+    RuleEnable {
+        /// 目标（与配置中一致，如 "198.51.100.0/24"）
+        target: String,
+    },
+
+    /// 停用一条持久化规则（从系统路由移除，配置中保留定义）
+    RuleDisable {
+        /// 目标（与配置中一致）
+        target: String,
+    },
+
+    /// 列出持久化规则及其在系统中的状态
+    RuleList,
 
     /// 启动图形界面
     Gui,
@@ -159,6 +236,7 @@ pub fn run(cli: &Cli, service: &CoreService) -> Result<i32, BackendError> {
             target,
             interface,
             metric,
+            save,
         } => {
             let target = Target::parse(target)
                 .map_err(|e| BackendError::InvalidTarget(format!("{target}: {e}")))?;
@@ -168,20 +246,30 @@ pub fn run(cli: &Cli, service: &CoreService) -> Result<i32, BackendError> {
                 return Err(BackendError::InterfaceNotFound(iface.to_string()));
             }
             let plan = MutationPlan::single(MutationStep::AddTargetRoute {
-                target,
-                interface: iface,
+                target: target.clone(),
+                interface: iface.clone(),
                 metric: *metric,
             });
             let report = crate::elevation::run_with_broker(service, &plan)?;
             print_report(&plan, &report);
             if report.is_success() {
-                if let Some(MutationStep::AddTargetRoute {
-                    target, interface, ..
-                }) = plan.steps.first()
-                {
+                println!(
+                    "{}",
+                    tr_args("cmd-rule-add-applied", &[
+                        ("target", &target.to_canonical_string()),
+                        ("interface", interface.as_str()),
+                    ])
+                );
+                if *save {
+                    persist_rule(PersistedRule {
+                        target: target.to_canonical_string(),
+                        interface: interface.clone(),
+                        metric: *metric,
+                        enabled: true,
+                    })?;
                     println!(
                         "{}",
-                        tr_args("cmd-rule-add-applied", &[
+                        tr_args("cmd-rule-persist-applied", &[
                             ("target", &target.to_canonical_string()),
                             ("interface", interface.as_str()),
                         ])
@@ -207,8 +295,64 @@ pub fn run(cli: &Cli, service: &CoreService) -> Result<i32, BackendError> {
                     "{}",
                     tr_args("cmd-rule-remove-applied", &[("rule", rule_id.as_str())])
                 );
+                // 同步持久化层：被删除的规则不再保留为“启用”意图。
+                let mut config = load_config().map_err(config_error)?;
+                let before = config.rules.len();
+                config.rules.retain(|r| {
+                    Target::parse(&r.target)
+                        .map(|t| t.rule_id() != rule_id)
+                        .unwrap_or(true)
+                });
+                if config.rules.len() != before {
+                    save_config(&config).map_err(config_error)?;
+                }
             }
             Ok(report.exit_code())
+        }
+
+        Commands::RuleEnable { target } => {
+            let report = apply_persisted_rule_state(service, target, true)?;
+            if report.is_success() {
+                println!("{}", tr_args("cmd-rule-enable-applied", &[("target", target)]));
+            }
+            Ok(report.exit_code())
+        }
+
+        Commands::RuleDisable { target } => {
+            let report = apply_persisted_rule_state(service, target, false)?;
+            if report.is_success() {
+                println!("{}", tr_args("cmd-rule-disable-applied", &[("target", target)]));
+            }
+            Ok(report.exit_code())
+        }
+
+        Commands::RuleList => {
+            let config = load_config().map_err(config_error)?;
+            let snapshot = service.inspect()?;
+            println!("{}", tr("cmd-rule-list-header"));
+            if config.rules.is_empty() {
+                println!("  {}", tr("cmd-rule-list-empty"));
+                return Ok(0);
+            }
+            for r in &config.rules {
+                let in_system = Target::parse(&r.target)
+                    .ok()
+                    .map(|t| snapshot.rule(&t.rule_id()).is_some())
+                    .unwrap_or(false);
+                let metric = r
+                    .metric
+                    .map(|m| format!(" metric {m}"))
+                    .unwrap_or_default();
+                let state = if !r.enabled {
+                    tr("cmd-rule-state-disabled")
+                } else if in_system {
+                    tr("cmd-rule-state-active")
+                } else {
+                    tr("cmd-rule-state-stale")
+                };
+                println!("  {} -> {}{}  {}", r.target, r.interface, metric, state);
+            }
+            Ok(0)
         }
 
         Commands::Gui => {
@@ -434,6 +578,7 @@ mod tests {
                 target: "10.0.0.0/8".into(),
                 interface: "eth0".into(),
                 metric: Some(50),
+                save: false,
             }),
             &svc,
         )
@@ -454,6 +599,7 @@ mod tests {
                     target: "192.0.2.1".into(),
                     interface: "eth0".into(),
                     metric: None,
+                    save: false,
                 }),
                 &svc
             )
@@ -479,6 +625,7 @@ mod tests {
                 target: "not-an-ip".into(),
                 interface: "eth0".into(),
                 metric: None,
+                save: false,
             }),
             &svc,
         )
@@ -494,6 +641,7 @@ mod tests {
                 target: "10.0.0.0/8".into(),
                 interface: "nope".into(),
                 metric: None,
+                save: false,
             }),
             &svc,
         )
@@ -554,6 +702,7 @@ mod tests {
                 target: "10.0.0.0/8".into(),
                 interface: "eth0".into(),
                 metric: None,
+                save: false,
             }),
             &svc,
         )
@@ -625,5 +774,79 @@ mod tests {
             CompensationStatus::Failed { .. }
         ));
         assert_eq!(report.exit_code(), 5);
+    }
+
+    /// 规则持久化闭环（save → list → disable → enable）：全程走
+    /// 独立配置文件（环境变量指向临时路径），结束后清理。
+    #[test]
+    fn rule_persistence_end_to_end() {
+        struct EnvGuard;
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                unsafe { std::env::remove_var("WISHROUTE_CONFIG") };
+            }
+        }
+        let path = std::env::temp_dir().join("wishroute-cli-rule-persist-test.toml");
+        let _ = std::fs::remove_file(&path);
+        unsafe { std::env::set_var("WISHROUTE_CONFIG", &path) };
+        let _guard = EnvGuard;
+
+        let svc = service();
+
+        // save + 应用
+        let code = run(
+            &cli(Commands::RuleAdd {
+                target: "198.51.100.0/24".into(),
+                interface: "eth0".into(),
+                metric: Some(50),
+                save: true,
+            }),
+            &svc,
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+
+        // 配置里已持久化且启用
+        let config = load_config().unwrap();
+        assert_eq!(config.rules.len(), 1);
+        assert!(config.rules[0].enabled);
+
+        // rule-list 可执行（输出给人类检查）
+        run(&cli(Commands::RuleList), &svc).unwrap();
+
+        // 停用：系统路由移除，配置保留但标记停用
+        let code = run(
+            &cli(Commands::RuleDisable {
+                target: "198.51.100.0/24".into(),
+            }),
+            &svc,
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+        assert!(svc.inspect().unwrap().rules.is_empty());
+        assert!(!load_config().unwrap().rules[0].enabled);
+
+        // 启用：按配置重新写入
+        let code = run(
+            &cli(Commands::RuleEnable {
+                target: "198.51.100.0/24".into(),
+            }),
+            &svc,
+        )
+        .unwrap();
+        assert_eq!(code, 0);
+        let snapshot = svc.inspect().unwrap();
+        assert_eq!(snapshot.rules.len(), 1);
+        assert_eq!(snapshot.rules[0].metric, Some(50));
+        assert!(load_config().unwrap().rules[0].enabled);
+
+        // 删除：系统移除且持久化条目一并清掉
+        let snapshot = svc.inspect().unwrap();
+        let rule_id = snapshot.rules[0].rule_id.to_string();
+        let code = run(&cli(Commands::RuleRemove { rule_id }), &svc).unwrap();
+        assert_eq!(code, 0);
+        assert!(load_config().unwrap().rules.is_empty());
+
+        let _ = std::fs::remove_file(&path);
     }
 }

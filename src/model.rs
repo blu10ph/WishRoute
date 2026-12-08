@@ -100,6 +100,22 @@ impl Target {
             Target::Cidr(net) => net.to_string(),
         }
     }
+
+    /// 确定性规则 ID：`w-<dest>-<prefix>`（如 `w-198.51.100.0-24`）。
+    ///
+    /// 与平台后端的写路径约定一致：不依赖进程内映射，
+    /// 任何进程实例都能按 ID 定位并移除同一路由。
+    /// 单 IP 目标按其主机段（/32 或 /128）编码。
+    pub fn rule_id(&self) -> RuleId {
+        // 与平台写路径的编码严格一致：`w-<dest>-<prefix>`，横线分隔。
+        let canonical = match self {
+            Target::Ip(IpAddr::V4(ip)) => format!("w-{ip}-32"),
+            Target::Ip(IpAddr::V6(ip)) => format!("w-{ip}-128"),
+            Target::Cidr(IpNet::V4(net)) => format!("w-{}-{}", net.network(), net.prefix_len()),
+            Target::Cidr(IpNet::V6(net)) => format!("w-{}-{}", net.network(), net.prefix_len()),
+        };
+        RuleId::new(canonical)
+    }
 }
 
 impl fmt::Display for Target {

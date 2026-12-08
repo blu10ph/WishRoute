@@ -44,11 +44,9 @@ const LIFETIME_INFINITE: u32 = 0;
 // ---------------------------------------------------------------------------
 
 /// 规则 ID：`w-<dest>-<prefix>`，如 `w-198.51.100.0-24`。
+/// 编码逻辑的唯一实现在 `Target::rule_id`（模型层），这里薄封装。
 pub fn make_rule_id(net: &IpNet) -> RuleId {
-    match net {
-        IpNet::V4(v4) => RuleId::new(format!("w-{}-{}", v4.network(), v4.prefix_len())),
-        IpNet::V6(v6) => RuleId::new(format!("w-{}-{}", v6.network(), v6.prefix_len())),
-    }
+    crate::model::Target::Cidr(net.clone()).rule_id()
 }
 
 /// 解析确定性规则 ID；非本工具格式的 ID 返回 None。

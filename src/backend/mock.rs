@@ -55,7 +55,6 @@ struct MockState {
     interfaces: Vec<InterfaceInfo>,
     default_interface: Option<InterfaceId>,
     rules: Vec<TargetRule>,
-    next_rule_seq: u64,
 }
 
 /// Mock 后端。
@@ -74,7 +73,6 @@ impl MockBackend {
                 interfaces: snapshot.interfaces,
                 default_interface: snapshot.default_interface,
                 rules: snapshot.rules,
-                next_rule_seq: 0,
             }),
             fault: Mutex::new(MockFault::none()),
         }
@@ -214,8 +212,9 @@ impl NetworkBackend for MockBackend {
                     metric,
                 } => {
                     if state.interfaces.iter().any(|i| &i.id == interface) {
-                        state.next_rule_seq += 1;
-                        let rule_id = RuleId::new(format!("mock-{}", state.next_rule_seq));
+                        // 与真实后端契约一致：确定性规则 ID（w-<dest>-<prefix>）。
+                        let rule_id = target.rule_id();
+                        state.rules.retain(|r| r.rule_id != rule_id);
                         state.rules.push(TargetRule {
                             rule_id,
                             target: target.clone(),

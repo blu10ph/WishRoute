@@ -18,14 +18,28 @@ use teksilo::prelude::*;
 use teksilo::widgets::{
     Badge, Button, ButtonVariant, ComboBox, Divider, Expand, FixedSize, GroupBox, HStack,
     IconLocation, IconWidget, MinSize, Padding, Repeater, ScrollArea, Spacer, StatusBar,
-    TextWidget, TextInput, VStack,
+    TextWidget, TextInput, Toggle, VStack,
 };
 
+use crate::config::PersistedRule;
 use crate::error::BackendError;
 use crate::model::{
-    InterfaceId, InterfaceInfo, MutationPlan, MutationStep, StepStatus, Target, TargetRule,
+    InterfaceId, InterfaceInfo, MutationPlan, MutationStep, RuleId, StepStatus, Target,
 };
 use crate::CoreService;
+
+/// 规则列表的一行数据：持久化意图 + 系统内实际存在性。
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct RuleRowData {
+    target: String,
+    interface: String,
+    metric: Option<u32>,
+    rule_id: String,
+    /// 配置中的启用意图。
+    enabled: bool,
+    /// 系统路由表中当前是否存在。
+    in_system: bool,
+}
 
 /// 支持的界面语言（与 CLI `--lang` 一致）。
 const LOCALES: [&str; 2] = ["zh-CN", "en-US"];
@@ -75,7 +89,7 @@ pub fn launch() -> Result<(), String> {
 pub struct AppWindow {
     service: Arc<CoreService>,
     interfaces_model: ListModel<InterfaceInfo>,
-    rules_model: ListModel<TargetRule>,
+    rules_model: ListModel<RuleRowData>,
     root: Option<WidgetId>,
 }
 
@@ -107,7 +121,7 @@ fn emit_status(status: &Signal<String>, role: &Signal<TextRole>, text: String, r
 fn refresh_state(
     service: &CoreService,
     interfaces_model: &ListModel<InterfaceInfo>,
-    rules_model: &ListModel<TargetRule>,
+    rules_model: &ListModel<RuleRowData>,
     default_name: &Signal<String>,
     selected: &Signal<Option<InterfaceInfo>>,
     interfaces_hint: &Signal<String>,
@@ -118,7 +132,43 @@ fn refresh_state(
     match service.inspect() {
         Ok(snapshot) => {
             interfaces_model.replace_all(snapshot.interfaces.clone());
-            rules_model.replace_all(snapshot.rules.clone());
+
+            // 规则区数据源 = 持久化配置（用户意图）∪ 系统实际路由（NetMgmt），
+            // 以确定性 rule_id 对齐：配置决定开关状态，系统决定“生效中”徽章。
+            let config = crate::config::load_config().unwrap_or_default();
+            let mut rows: Vec<RuleRowData> = Vec::new();
+            for rule in &config.rules {
+                let rule_id = Target::parse(&rule.target)
+                    .map(|t| t.rule_id().to_string())
+                    .unwrap_or_default();
+                let in_system = snapshot
+                    .rules
+                    .iter()
+                    .any(|s| s.rule_id.to_string() == rule_id);
+                rows.push(RuleRowData {
+                    target: rule.target.clone(),
+                    interface: rule.interface.clone(),
+                    metric: rule.metric,
+                    rule_id,
+                    enabled: rule.enabled,
+                    in_system,
+                });
+            }
+            for system_rule in &snapshot.rules {
+                let id = system_rule.rule_id.to_string();
+                if !rows.iter().any(|r| r.rule_id == id) {
+                    rows.push(RuleRowData {
+                        target: system_rule.target.to_canonical_string(),
+                        interface: system_rule.interface.to_string(),
+                        metric: system_rule.metric,
+                        rule_id: id,
+                        enabled: true,
+                        in_system: true,
+                    });
+                }
+            }
+            rules_model.replace_all(rows.clone());
+
             let name = snapshot
                 .default_interface
                 .as_ref()
@@ -143,7 +193,7 @@ fn refresh_state(
             } else {
                 String::new()
             });
-            rules_hint.set(if snapshot.rules.is_empty() {
+            rules_hint.set(if rows.is_empty() {
                 tr!(cmd_status_no_rules()).resolve_now()
             } else {
                 String::new()
@@ -202,55 +252,160 @@ fn interface_row(info: &InterfaceInfo) -> Box<dyn Widget> {
     )
 }
 
-/// 规则列表的一行。
+/// 规则列表的一行：配置意图（Toggle 启停）+ 系统存在性徽章 + 行内删除。
 fn rule_row(
-    rule: &TargetRule,
+    row: &RuleRowData,
     service: &Arc<CoreService>,
     status: &Signal<String>,
     status_role: &Signal<TextRole>,
-    refresh: impl Fn() + 'static,
+    refresh: impl Fn() + 'static + Clone,
 ) -> Box<dyn Widget> {
-    let metric_text = rule
+    let metric_text = row
         .metric
         .map(|m| format!("metric {m}"))
         .unwrap_or_default();
-    let rule_id = rule.rule_id.to_string();
-    let interface = rule.interface.to_string();
-    let target = rule.target.to_canonical_string();
 
+    let state_badge = if !row.enabled {
+        Badge::new(tr!(cmd_rule_state_disabled()))
+            .background(SurfaceRole::Sunken)
+            .text_role(TextRole::Secondary)
+    } else if row.in_system {
+        Badge::new(tr!(cmd_rule_state_active()))
+            .background(SurfaceRole::Sunken)
+            .text_role(TextRole::Success)
+    } else {
+        Badge::new(tr!(cmd_rule_state_stale()))
+            .background(SurfaceRole::Sunken)
+            .text_role(TextRole::Error)
+    };
+
+    // 启停开关：切换即经 Broker 落到系统路由，并同步配置意图。
+    let toggle_state = Signal::new(row.enabled);
+    let toggle = {
+        let service = Arc::clone(service);
+        let status = status.clone();
+        let status_role = status_role.clone();
+        let refresh = refresh.clone();
+        let toggle_state = toggle_state.clone();
+        let target = row.target.clone();
+        let interface = row.interface.clone();
+        let metric = row.metric;
+        let rule_id = row.rule_id.clone();
+        move |new_enabled: bool, _ctx: &mut EventContext| {
+            let parsed = match Target::parse(&target) {
+                Ok(t) => t,
+                Err(err) => {
+                    emit_status(
+                        &status,
+                        &status_role,
+                        tr!(error_invalid_target(detail = format!("{target}: {err}")))
+                            .resolve_now(),
+                        TextRole::Error,
+                    );
+                    toggle_state.set(!new_enabled);
+                    return;
+                }
+            };
+            let step = if new_enabled {
+                MutationStep::AddTargetRoute {
+                    target: parsed,
+                    interface: InterfaceId::new(interface.clone()),
+                    metric,
+                }
+            } else {
+                MutationStep::RemoveTargetRoute {
+                    rule_id: RuleId::new(rule_id.clone()),
+                }
+            };
+            let plan = MutationPlan::single(step);
+            match crate::elevation::run_with_broker(&service, &plan) {
+                Ok(report) if report.is_success() => {
+                    // 同步持久化意图；系统态与配置态保持一致。
+                    let mut config = crate::config::load_config().unwrap_or_default();
+                    if new_enabled {
+                        config.upsert_rule(PersistedRule {
+                            target: target.clone(),
+                            interface: interface.clone(),
+                            metric,
+                            enabled: true,
+                        });
+                    }
+                    config.set_rule_enabled(&target, new_enabled);
+                    let _ = crate::config::save_config(&config);
+                    let text = if new_enabled {
+                        tr!(cmd_rule_enable_applied(target = target.clone())).resolve_now()
+                    } else {
+                        tr!(cmd_rule_disable_applied(target = target.clone())).resolve_now()
+                    };
+                    emit_status(&status, &status_role, text, TextRole::Success);
+                    refresh();
+                }
+                Ok(report) => {
+                    toggle_state.set(!new_enabled);
+                    emit_status(
+                        &status,
+                        &status_role,
+                        report_text(&report),
+                        TextRole::Error,
+                    );
+                }
+                Err(err) => {
+                    toggle_state.set(!new_enabled);
+                    emit_status(&status, &status_role, error_text(&err), TextRole::Error);
+                }
+            }
+        }
+    };
+
+    // 删除：从系统移除（若在），并清掉持久化定义。
     let remove = {
         let service = Arc::clone(service);
         let status = status.clone();
         let status_role = status_role.clone();
-        let rule_id = rule_id.clone();
+        let refresh = refresh.clone();
+        let rule_id = row.rule_id.clone();
+        let in_system = row.in_system;
+        let target = row.target.clone();
         move |_ctx: &mut EventContext| {
-            let plan = MutationPlan::single(MutationStep::RemoveTargetRoute {
-                rule_id: crate::model::RuleId::new(rule_id.clone()),
-            });
-            match crate::elevation::run_with_broker(&service, &plan) {
-                Ok(report) if report.is_success() => emit_status(
-                    &status,
-                    &status_role,
-                    tr!(gui_status_rule_removed(rule = rule_id.clone())).resolve_now(),
-                    TextRole::Success,
-                ),
-                Ok(report) => emit_status(
-                    &status,
-                    &status_role,
-                    report_text(&report),
-                    TextRole::Error,
-                ),
-                Err(err) => emit_status(&status, &status_role, error_text(&err), TextRole::Error),
+            if in_system {
+                let plan = MutationPlan::single(MutationStep::RemoveTargetRoute {
+                    rule_id: RuleId::new(rule_id.clone()),
+                });
+                match crate::elevation::run_with_broker(&service, &plan) {
+                    Ok(report) if report.is_success() => {}
+                    Ok(report) => {
+                        emit_status(
+                            &status,
+                            &status_role,
+                            report_text(&report),
+                            TextRole::Error,
+                        );
+                        return;
+                    }
+                    Err(err) => {
+                        emit_status(&status, &status_role, error_text(&err), TextRole::Error);
+                        return;
+                    }
+                }
             }
+            let mut config = crate::config::load_config().unwrap_or_default();
+            config.remove_rule(&target);
+            let _ = crate::config::save_config(&config);
+            emit_status(
+                &status,
+                &status_role,
+                tr!(gui_status_rule_removed(rule = rule_id.clone())).resolve_now(),
+                TextRole::Success,
+            );
             refresh();
         }
     };
 
-    let row = HStack::new().spacing(10.0)
+    let row_widget = HStack::new().spacing(10.0)
         .child(
             MinSize::new(180.0, 0.0)
                 .child(
-                    TextWidget::new(lit!(target))
+                    TextWidget::new(lit!(row.target.clone()))
                         .style(TextStyleRole::BodyBold)
                         .single_line(),
                 ),
@@ -258,19 +413,21 @@ fn rule_row(
         .child(TextWidget::new(lit!("→")).style(TextStyleRole::Small))
         .child(
             MinSize::new(140.0, 0.0)
-                .child(TextWidget::new(lit!(interface)).single_line()),
+                .child(TextWidget::new(lit!(row.interface.clone())).single_line()),
         )
         .child(
             TextWidget::new(lit!(metric_text))
                 .style(TextStyleRole::Small)
                 .color(TextRole::Secondary),
         )
+        .child(state_badge)
         .child(Spacer::new())
         .child(
-            TextWidget::new(lit!(rule_id))
+            TextWidget::new(lit!(row.rule_id.clone()))
                 .style(TextStyleRole::Tiny)
                 .color(TextRole::Secondary),
         )
+        .child(Toggle::new(toggle_state).on_change(toggle))
         .child(
             Button::new(tr!(gui_remove_rule()))
                 .variant(ButtonVariant::Destructive)
@@ -282,7 +439,7 @@ fn rule_row(
         );
     Box::new(
         MinSize::new(0.0, 34.0)
-            .child(Padding::uniform(4.0).child(row)),
+            .child(Padding::uniform(4.0).child(row_widget)),
     )
 }
 
@@ -400,13 +557,23 @@ impl Widget for AppWindow {
                         return;
                     }
                 };
+                let metric_value = metric_input.get().trim().parse::<u32>().ok();
                 let plan = MutationPlan::single(MutationStep::AddTargetRoute {
-                    target,
+                    target: target.clone(),
                     interface: InterfaceId::new(iface_text.clone()),
-                    metric: metric_input.get().trim().parse::<u32>().ok(),
+                    metric: metric_value,
                 });
                 match crate::elevation::run_with_broker(&service, &plan) {
                     Ok(report) if report.is_success() => {
+                        // GUI 添加的规则同时持久化（设计文档 §5.3 常用规则）。
+                        let mut config = crate::config::load_config().unwrap_or_default();
+                        config.upsert_rule(PersistedRule {
+                            target: target.to_canonical_string(),
+                            interface: iface_text.clone(),
+                            metric: metric_value,
+                            enabled: true,
+                        });
+                        let _ = crate::config::save_config(&config);
                         emit_status(
                             &status,
                             &status_role,
