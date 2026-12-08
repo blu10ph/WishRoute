@@ -13,6 +13,8 @@ error-non-convergent = State did not converge: { $detail }
 error-plugin-load-failed = Plugin load failed: { $detail }
 error-abi-mismatch = ABI version mismatch: { $detail }
 error-config-error = Configuration error: { $detail }
+error-elevation-cancelled = UAC confirmation was cancelled; the operation was not executed.
+error-elevation-failed = Elevation failed: { $detail }
 error-unknown = Unknown error: { $detail }
 
 cmd-list-header = Network interfaces

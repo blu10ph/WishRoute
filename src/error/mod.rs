@@ -38,6 +38,12 @@ pub enum BackendError {
     #[error("config error: {0}")]
     ConfigError(String),
 
+    #[error("elevation cancelled by user")]
+    ElevationCancelled,
+
+    #[error("elevation failed: {0}")]
+    ElevationFailed(String),
+
     #[error("unknown error: {0}")]
     Unknown(String),
 }
@@ -46,7 +52,7 @@ impl BackendError {
     /// 错误携带的内部数据（用于 i18n 参数插值）。
     pub fn detail(&self) -> String {
         match self {
-            BackendError::PermissionDenied => String::new(),
+            BackendError::PermissionDenied | BackendError::ElevationCancelled => String::new(),
             BackendError::UnsupportedOperation(s)
             | BackendError::InterfaceNotFound(s)
             | BackendError::InvalidTarget(s)
@@ -56,6 +62,7 @@ impl BackendError {
             | BackendError::PluginLoadFailed(s)
             | BackendError::AbiMismatch(s)
             | BackendError::ConfigError(s)
+            | BackendError::ElevationFailed(s)
             | BackendError::Unknown(s) => s.clone(),
         }
     }
@@ -74,6 +81,8 @@ pub enum ErrorCode {
     PluginLoadFailed,
     AbiMismatch,
     ConfigError,
+    ElevationCancelled,
+    ElevationFailed,
     Unknown,
 }
 
@@ -91,6 +100,8 @@ impl ErrorCode {
             ErrorCode::PluginLoadFailed => "error-plugin-load-failed",
             ErrorCode::AbiMismatch => "error-abi-mismatch",
             ErrorCode::ConfigError => "error-config-error",
+            ErrorCode::ElevationCancelled => "error-elevation-cancelled",
+            ErrorCode::ElevationFailed => "error-elevation-failed",
             ErrorCode::Unknown => "error-unknown",
         }
     }
@@ -109,6 +120,8 @@ impl From<&BackendError> for ErrorCode {
             BackendError::PluginLoadFailed(_) => ErrorCode::PluginLoadFailed,
             BackendError::AbiMismatch(_) => ErrorCode::AbiMismatch,
             BackendError::ConfigError(_) => ErrorCode::ConfigError,
+            BackendError::ElevationCancelled => ErrorCode::ElevationCancelled,
+            BackendError::ElevationFailed(_) => ErrorCode::ElevationFailed,
             BackendError::Unknown(_) => ErrorCode::Unknown,
         }
     }

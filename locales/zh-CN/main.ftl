@@ -13,6 +13,8 @@ error-non-convergent = 状态未收敛：{ $detail }
 error-plugin-load-failed = 插件加载失败：{ $detail }
 error-abi-mismatch = ABI 版本不匹配：{ $detail }
 error-config-error = 配置错误：{ $detail }
+error-elevation-cancelled = 已取消 UAC 确认，操作未执行。
+error-elevation-failed = 提权失败：{ $detail }
 error-unknown = 未知错误：{ $detail }
 
 cmd-list-header = 网络接口列表

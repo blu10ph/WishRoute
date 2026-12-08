@@ -90,6 +90,8 @@ impl MockBackend {
                 addresses: vec!["192.168.1.42/24".into()],
                 is_default: true,
                 is_up: true,
+                index: 1,
+                gateway: Some("192.168.1.1".into()),
             },
             InterfaceInfo {
                 id: InterfaceId::new("eth0"),
@@ -98,6 +100,8 @@ impl MockBackend {
                 addresses: vec!["10.0.0.5/24".into()],
                 is_default: false,
                 is_up: true,
+                index: 2,
+                gateway: Some("10.0.0.1".into()),
             },
             InterfaceInfo {
                 id: InterfaceId::new("lo"),
@@ -106,6 +110,8 @@ impl MockBackend {
                 addresses: vec!["127.0.0.1/8".into()],
                 is_default: false,
                 is_up: true,
+                index: 3,
+                gateway: None,
             },
         ];
         let snapshot = NetworkSnapshot {

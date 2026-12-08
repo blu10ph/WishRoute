@@ -227,7 +227,7 @@ fn rule_row(
             let plan = MutationPlan::single(MutationStep::RemoveTargetRoute {
                 rule_id: crate::model::RuleId::new(rule_id.clone()),
             });
-            match service.apply(&plan) {
+            match crate::elevation::run_with_broker(&service, &plan) {
                 Ok(report) if report.is_success() => emit_status(
                     &status,
                     &status_role,
@@ -353,7 +353,7 @@ impl Widget for AppWindow {
                 let plan = MutationPlan::single(MutationStep::SetDefaultInterface {
                     interface: InterfaceId::new(name.clone()),
                 });
-                match service.apply(&plan) {
+                match crate::elevation::run_with_broker(&service, &plan) {
                     Ok(report) if report.is_success() => emit_status(
                         &status,
                         &status_role,
@@ -405,7 +405,7 @@ impl Widget for AppWindow {
                     interface: InterfaceId::new(iface_text.clone()),
                     metric: metric_input.get().trim().parse::<u32>().ok(),
                 });
-                match service.apply(&plan) {
+                match crate::elevation::run_with_broker(&service, &plan) {
                     Ok(report) if report.is_success() => {
                         emit_status(
                             &status,
@@ -680,6 +680,12 @@ fn error_text(err: &BackendError) -> String {
         }
         crate::error::ErrorCode::ConfigError => {
             tr!(error_config_error(detail = detail)).resolve_now()
+        }
+        crate::error::ErrorCode::ElevationCancelled => {
+            tr!(error_elevation_cancelled()).resolve_now()
+        }
+        crate::error::ErrorCode::ElevationFailed => {
+            tr!(error_elevation_failed(detail = detail)).resolve_now()
         }
         crate::error::ErrorCode::Unknown => tr!(error_unknown(detail = detail)).resolve_now(),
     }

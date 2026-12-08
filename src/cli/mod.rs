@@ -65,6 +65,15 @@ pub enum Commands {
 
     /// 启动图形界面
     Gui,
+
+    /// 内部子命令：提权 helper 以管理员身份重放计划（不对外展示）
+    #[command(hide = true)]
+    ElevatedRun {
+        /// 计划 JSON 文件路径
+        plan: std::path::PathBuf,
+        /// 结果 JSON 文件路径
+        result: std::path::PathBuf,
+    },
 }
 
 /// 执行 CLI 命令，返回进程退出码。
@@ -134,7 +143,7 @@ pub fn run(cli: &Cli, service: &CoreService) -> Result<i32, BackendError> {
             let plan = MutationPlan::single(MutationStep::SetDefaultInterface {
                 interface: iface,
             });
-            let report = service.apply(&plan)?;
+            let report = crate::elevation::run_with_broker(service, &plan)?;
             print_report(&plan, &report);
             if report.is_success() {
                 if let Some(applied) = plan.steps.first() {
@@ -163,7 +172,7 @@ pub fn run(cli: &Cli, service: &CoreService) -> Result<i32, BackendError> {
                 interface: iface,
                 metric: *metric,
             });
-            let report = service.apply(&plan)?;
+            let report = crate::elevation::run_with_broker(service, &plan)?;
             print_report(&plan, &report);
             if report.is_success() {
                 if let Some(MutationStep::AddTargetRoute {
@@ -191,7 +200,7 @@ pub fn run(cli: &Cli, service: &CoreService) -> Result<i32, BackendError> {
             let plan = MutationPlan::single(MutationStep::RemoveTargetRoute {
                 rule_id: rule_id.clone(),
             });
-            let report = service.apply(&plan)?;
+            let report = crate::elevation::run_with_broker(service, &plan)?;
             print_report(&plan, &report);
             if report.is_success() {
                 println!(
@@ -206,6 +215,33 @@ pub fn run(cli: &Cli, service: &CoreService) -> Result<i32, BackendError> {
             println!("{}", tr("cmd-gui-launching"));
             crate::gui::launch().map_err(BackendError::Unknown)?;
             Ok(0)
+        }
+
+        Commands::ElevatedRun { plan, result } => {
+            // 提权 helper 入口：此刻已是管理员，直接执行并回传报告。
+            // 不再触发 Broker，也不打印用户向文案。
+            let plan_content = std::fs::read_to_string(plan).map_err(|err| {
+                BackendError::ExecutionFailed(format!("cannot read plan file: {err}"))
+            })?;
+            let plan: MutationPlan = serde_json::from_str(&plan_content).map_err(|err| {
+                BackendError::ExecutionFailed(format!("cannot parse plan file: {err}"))
+            })?;
+            let report = match service.apply(&plan) {
+                Ok(report) => report,
+                Err(err) => crate::model::ExecutionReport::new(vec![
+                    crate::model::StepResult::Failed {
+                        step_index: 0,
+                        reason: err.to_string(),
+                    },
+                ]),
+            };
+            let content = serde_json::to_string_pretty(&report).map_err(|err| {
+                BackendError::ExecutionFailed(format!("cannot encode report: {err}"))
+            })?;
+            std::fs::write(result, content).map_err(|err| {
+                BackendError::ExecutionFailed(format!("cannot write result file: {err}"))
+            })?;
+            Ok(report.exit_code())
         }
     }
 }
@@ -356,6 +392,8 @@ mod tests {
             addresses: vec!["10.0.0.1/24".into()],
             is_default: false,
             is_up: true,
+            index: 1,
+            gateway: Some("10.0.0.1".into()),
         }
     }
 

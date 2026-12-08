@@ -8,7 +8,8 @@ use std::ptr;
 
 use windows_sys::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH, IP_ADAPTER_UNICAST_ADDRESS_LH,
+    GetAdaptersAddresses, IP_ADAPTER_ADDRESSES_LH, IP_ADAPTER_GATEWAY_ADDRESS_LH,
+    IP_ADAPTER_UNICAST_ADDRESS_LH,
 };
 use windows_sys::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows_sys::Win32::Networking::WinSock::{
@@ -31,7 +32,8 @@ struct AdapterRow {
     kind: String,
     is_up: bool,
     ipv4_metric: u32,
-    has_gateway: bool,
+    if_index: u32,
+    gateway: Option<String>,
     addresses: Vec<String>,
 }
 
@@ -42,7 +44,7 @@ pub fn inspect_windows() -> Result<crate::model::NetworkSnapshot, BackendError> 
     // 当前默认出口：Up 且有网关、非回环的接口中 Ipv4Metric 最小者。
     let default_name = rows
         .iter()
-        .filter(|r| r.is_up && r.has_gateway && r.kind != "loopback")
+        .filter(|r| r.is_up && r.gateway.is_some() && r.kind != "loopback")
         .min_by_key(|r| r.ipv4_metric)
         .map(|r| r.name.clone());
 
@@ -57,6 +59,8 @@ pub fn inspect_windows() -> Result<crate::model::NetworkSnapshot, BackendError> 
                 addresses: r.addresses,
                 is_default,
                 is_up: r.is_up,
+                index: r.if_index,
+                gateway: r.gateway,
             }
         })
         .collect();
@@ -64,7 +68,6 @@ pub fn inspect_windows() -> Result<crate::model::NetworkSnapshot, BackendError> 
     Ok(crate::model::NetworkSnapshot {
         interfaces,
         default_interface: default_name.map(crate::model::InterfaceId::new),
-        // 写路径尚未接入，规则读回暂为空集；Phase 2 接入路由表读取后补齐。
         rules: Vec::new(),
     })
 }
@@ -109,7 +112,8 @@ fn enum_adapters() -> Result<Vec<AdapterRow>, BackendError> {
             kind: kind.to_string(),
             is_up: adapter.OperStatus == IfOperStatusUp,
             ipv4_metric: adapter.Ipv4Metric,
-            has_gateway: !adapter.FirstGatewayAddress.is_null(),
+            if_index: unsafe { adapter.Anonymous1.Anonymous.IfIndex },
+            gateway: first_gateway_v4(adapter.FirstGatewayAddress),
             addresses: collect_addresses(adapter.FirstUnicastAddress),
         });
         cur = adapter.Next;
@@ -130,6 +134,22 @@ fn wide_to_string(wide: *mut u16) -> String {
     }
     let slice = unsafe { std::slice::from_raw_parts(wide, len) };
     String::from_utf16_lossy(slice)
+}
+
+/// 取第一个 IPv4 网关地址（写路由时的 NextHop）。
+fn first_gateway_v4(first: *mut IP_ADAPTER_GATEWAY_ADDRESS_LH) -> Option<String> {
+    let mut cur = first;
+    while !cur.is_null() {
+        let gw = unsafe { &*cur };
+        let sa = gw.Address.lpSockaddr as *const SOCKADDR;
+        if !sa.is_null() && unsafe { (*sa).sa_family } == AF_INET {
+            let sin = sa as *const SOCKADDR_IN;
+            let bytes = unsafe { (*sin).sin_addr.S_un.S_addr }.to_ne_bytes();
+            return Some(Ipv4Addr::new(bytes[0], bytes[1], bytes[2], bytes[3]).to_string());
+        }
+        cur = gw.Next;
+    }
+    None
 }
 
 /// 遍历单播地址链表，转换为 `ip/prefix` 字符串。

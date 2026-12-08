@@ -227,6 +227,8 @@ mod tests {
             ErrorCode::PluginLoadFailed,
             ErrorCode::AbiMismatch,
             ErrorCode::ConfigError,
+            ErrorCode::ElevationCancelled,
+            ErrorCode::ElevationFailed,
             ErrorCode::Unknown,
         ];
         for locale in SUPPORTED_LOCALES {

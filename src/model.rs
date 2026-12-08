@@ -154,6 +154,13 @@ pub struct InterfaceInfo {
     pub addresses: Vec<String>,
     pub is_default: bool,
     pub is_up: bool,
+    /// 平台原生接口索引（如 Windows 的 ifIndex）；仅平台适配层使用，
+    /// CLI / GUI 展示不需要它。
+    #[serde(default)]
+    pub index: u32,
+    /// 接口网关（首个 IPv4 网关），写路由时用作 NextHop；on-link 时为 None。
+    #[serde(default)]
+    pub gateway: Option<String>,
 }
 
 /// 系统网络状态快照。

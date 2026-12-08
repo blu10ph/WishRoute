@@ -8,6 +8,9 @@ pub mod mock;
 #[cfg(windows)]
 pub mod windows_backend;
 
+#[cfg(windows)]
+pub mod windows_route;
+
 pub use contract::NetworkBackend;
 pub use mock::{MockBackend, MockFault};
 
