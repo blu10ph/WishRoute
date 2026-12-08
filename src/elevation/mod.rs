@@ -62,8 +62,8 @@ pub fn is_elevated() -> bool {
 
 #[cfg(not(windows))]
 pub fn is_elevated() -> bool {
-    // Linux / macOS 后端接入时以 root 检测实现（geteuid() == 0）。
-    false
+    // Linux / macOS：root 检测（geteuid() == 0）。
+    unsafe { libc::geteuid() == 0 }
 }
 
 /// 以管理员身份执行 `plan`（Windows：runas + elevated helper + 结果文件）。
@@ -83,10 +83,88 @@ fn elevated_outcome(plan: &MutationPlan) -> ElevatedOutcome {
     }
     #[cfg(not(windows))]
     {
-        let _ = plan;
-        ElevatedOutcome::Failed(
-            "elevation is not integrated on this platform yet".to_string(),
-        )
+        unix_elevation::run_elevated_unix(plan)
+    }
+}
+
+/// Linux / macOS：`sudo` 拉起自身 + 计划/结果 JSON 文件回传。
+///
+/// CLI 场景 sudo 会在终端提示输入密码；无 TTY（如 GUI 后台调用）时
+/// sudo 直接失败并如实报告 —— GUI 的 pkexec / osascript 图形授权
+/// 属于后续阶段（设计文档 §7）。
+#[cfg(not(windows))]
+mod unix_elevation {
+    use super::ElevatedOutcome;
+    use crate::model::{ExecutionReport, MutationPlan};
+    use std::process::Command;
+
+    /// 隐藏子命令名：提权后的 helper 入口（与 Windows 侧一致）。
+    pub const ELEVATED_SUBCOMMAND: &str = "__elevated-run";
+
+    pub fn run_elevated_unix(plan: &MutationPlan) -> ElevatedOutcome {
+        let exe = match std::env::current_exe() {
+            Ok(exe) => exe,
+            Err(err) => return ElevatedOutcome::Failed(format!("cannot resolve own exe: {err}")),
+        };
+
+        // 计划与结果文件：放在用户 TEMP，名称带时间戳避免并发覆盖。
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let plan_path = std::env::temp_dir().join(format!("wishroute-plan-{stamp}.json"));
+        let result_path = std::env::temp_dir().join(format!("wishroute-result-{stamp}.json"));
+
+        if let Err(err) = std::fs::write(
+            &plan_path,
+            serde_json::to_string_pretty(plan).unwrap_or_default(),
+        ) {
+            return ElevatedOutcome::Failed(format!("cannot stage plan file: {err}"));
+        }
+
+        // 参数以数组传递，不做 shell 拼接，路径含空格同样安全。
+        let output = Command::new("sudo")
+            .arg(exe)
+            .arg(ELEVATED_SUBCOMMAND)
+            .arg(&plan_path)
+            .arg(&result_path)
+            .output();
+
+        let outcome = match output {
+            Ok(out) if out.status.success() => match std::fs::read_to_string(&result_path) {
+                Ok(content) => match serde_json::from_str::<ExecutionReport>(&content) {
+                    Ok(report) => ElevatedOutcome::Report(report),
+                    Err(err) => ElevatedOutcome::Failed(format!(
+                        "helper result is not a valid report: {err}"
+                    )),
+                },
+                Err(err) => ElevatedOutcome::Failed(format!(
+                    "helper produced no result file: {err}"
+                )),
+            },
+            Ok(out) => {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let tail: String = stderr
+                    .lines()
+                    .last()
+                    .unwrap_or("")
+                    .chars()
+                    .take(200)
+                    .collect();
+                ElevatedOutcome::Failed(format!(
+                    "sudo exited with {}: {tail}",
+                    out.status
+                ))
+            }
+            Err(err) => ElevatedOutcome::Failed(format!("cannot launch sudo: {err}")),
+        };
+        cleanup(&plan_path, &result_path);
+        outcome
+    }
+
+    fn cleanup(plan: &std::path::Path, result: &std::path::Path) {
+        let _ = std::fs::remove_file(plan);
+        let _ = std::fs::remove_file(result);
     }
 }
 

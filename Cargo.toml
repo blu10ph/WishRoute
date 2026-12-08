@@ -27,3 +27,7 @@ windows-sys = { version = "0.101", features = [
     "Win32_System_Threading",
     "Win32_System_Registry",
 ] }
+
+[target.'cfg(unix)'.dependencies]
+# Linux rtnetlink 原始套接字与 geteuid()；macOS 侧用于接口索引解析。
+libc = "0.2"

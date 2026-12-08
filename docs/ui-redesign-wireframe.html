@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>随心路由 · UI 重设计线框稿（方案 A：侧边导航）</title>
+<style>
+  :root {
+    --accent: #0f6cbd;
+    --accent-hover: #115ea3;
+    --bg: #f5f5f5;
+    --card: #ffffff;
+    --border: #e0e0e0;
+    --text: #1a1a1a;
+    --text-2: #616161;
+    --text-3: #8a8a8a;
+    --green: #0e700e;
+    --green-bg: #e3f2e3;
+    --red: #c50f1f;
+    --red-bg: #fbe3e5;
+    --blue-bg: #e8f0f8;
+    --gray-badge: #f0f0f0;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
+    background: #d4d4d4;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 24px;
+    gap: 12px;
+    color: var(--text);
+  }
+  .note { color: #444; font-size: 13px; max-width: 900px; text-align: center; }
+  /* ---- 窗口外壳 ---- */
+  .window {
+    width: 920px;
+    height: 640px;
+    background: var(--bg);
+    border-radius: 8px;
+    box-shadow: 0 12px 40px rgba(0,0,0,.35);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    border: 1px solid #b8b8b8;
+  }
+  .titlebar {
+    height: 34px;
+    background: var(--bg);
+    display: flex;
+    align-items: center;
+    padding: 0 12px;
+    gap: 8px;
+    border-bottom: 1px solid var(--border);
+    flex: none;
+  }
+  .titlebar .app-icon { width: 16px; height: 16px; border-radius: 4px; background: linear-gradient(135deg, #0f6cbd, #62abf5); }
+  .titlebar .title { font-size: 12.5px; color: var(--text-2); flex: 1; }
+  .win-btn { width: 40px; height: 100%; display: flex; align-items: center; justify-content: center; color: var(--text-2); font-size: 11px; }
+  .win-btn.close:hover { background: var(--red); color: #fff; }
+  .body-row { flex: 1; display: flex; min-height: 0; }
+  /* ---- 侧边导航 ---- */
+  .sidebar {
+    width: 184px;
+    flex: none;
+    background: var(--bg);
+    border-right: 1px solid var(--border);
+    padding: 10px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .nav-item {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    border-radius: 6px;
+    font-size: 13.5px;
+    color: var(--text);
+    cursor: pointer;
+    user-select: none;
+    border: none;
+    background: none;
+    text-align: left;
+    width: 100%;
+    font-family: inherit;
+  }
+  .nav-item svg { width: 16px; height: 16px; flex: none; stroke: var(--text-2); }
+  .nav-item:hover { background: #ececec; }
+  .nav-item.active { background: #e4eef7; font-weight: 600; }
+  .nav-item.active svg { stroke: var(--accent); }
+  .nav-count {
+    margin-left: auto;
+    font-size: 11px;
+    background: var(--gray-badge);
+    color: var(--text-2);
+    border-radius: 10px;
+    padding: 1px 8px;
+  }
+  .sidebar .spacer { flex: 1; }
+  /* ---- 内容区 ---- */
+  .content { flex: 1; min-width: 0; padding: 20px 24px; overflow: auto; position: relative; }
+  .view { display: none; }
+  .view.active { display: block; }
+  h2.view-title { font-size: 17px; font-weight: 600; margin-bottom: 4px; }
+  .view-sub { font-size: 12.5px; color: var(--text-2); margin-bottom: 16px; }
+  /* ---- 卡片 ---- */
+  .card-row { display: flex; gap: 12px; margin-bottom: 16px; }
+  .card {
+    flex: 1;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 14px 16px;
+  }
+  .card .label { font-size: 12px; color: var(--text-2); margin-bottom: 8px; }
+  .card .big { font-size: 20px; font-weight: 600; }
+  .card .sub { font-size: 12px; color: var(--text-3); margin-top: 4px; }
+  /* ---- 徽章 ---- */
+  .badge {
+    display: inline-block;
+    font-size: 11px;
+    padding: 1px 8px;
+    border-radius: 10px;
+    line-height: 18px;
+    vertical-align: middle;
+  }
+  .badge.blue { background: var(--blue-bg); color: #0b5aa0; }
+  .badge.green { background: var(--green-bg); color: var(--green); }
+  .badge.red { background: var(--red-bg); color: var(--red); }
+  .badge.gray { background: var(--gray-badge); color: var(--text-2); }
+  /* ---- 按钮 ---- */
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    padding: 6px 14px;
+    border-radius: 5px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--text);
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .btn svg { width: 14px; height: 14px; }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn.primary:hover { background: var(--accent-hover); }
+  .btn.small { padding: 3px 10px; font-size: 12px; }
+  .btn.text-danger { color: var(--red); border-color: transparent; background: none; }
+  .btn.text-danger:hover { background: var(--red-bg); }
+  .btn:disabled { opacity: .45; cursor: default; }
+  /* ---- 工具条 / 表格 / 列表 ---- */
+  .toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+  .toolbar .count { font-size: 12.5px; color: var(--text-2); margin-left: auto; }
+  .list-panel, .table-panel {
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th {
+    text-align: left;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--text-2);
+    padding: 8px 12px;
+    background: #fafafa;
+    border-bottom: 1px solid var(--border);
+    white-space: nowrap;
+  }
+  td { padding: 8px 12px; border-bottom: 1px solid #f2f2f2; vertical-align: middle; }
+  tr:last-child td { border-bottom: none; }
+  tr:hover td { background: #f8fbfd; }
+  td.mono { font-family: Consolas, monospace; font-size: 12.5px; }
+  .iface-row { display: flex; align-items: center; gap: 10px; padding: 9px 14px; border-bottom: 1px solid #f2f2f2; }
+  .iface-row:last-child { border-bottom: none; }
+  .iface-row:hover { background: #f8fbfd; }
+  .iface-name { font-size: 13px; font-weight: 600; width: 190px; flex: none; }
+  .iface-addr { font-family: Consolas, monospace; font-size: 12px; color: var(--text-2); flex: 1; }
+  /* 开关 */
+  .toggle { width: 34px; height: 18px; border-radius: 9px; background: #c8c8c8; position: relative; cursor: pointer; flex: none; }
+  .toggle::after { content: ""; position: absolute; width: 14px; height: 14px; border-radius: 50%; background: #fff; top: 2px; left: 2px; transition: left .15s; }
+  .toggle.on { background: var(--accent); }
+  .toggle.on::after { left: 18px; }
+  /* ---- 设置页 ---- */
+  .settings-group { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 4px 0; margin-bottom: 14px; }
+  .settings-row { display: flex; align-items: center; padding: 10px 16px; gap: 12px; }
+  .settings-row + .settings-row { border-top: 1px solid #f2f2f2; }
+  .settings-row .s-label { font-size: 13.5px; width: 150px; flex: none; }
+  .settings-row .s-desc { font-size: 12px; color: var(--text-3); flex: 1; }
+  .combo {
+    display: inline-flex; align-items: center; justify-content: space-between;
+    border: 1px solid var(--border); border-radius: 5px; background: var(--card);
+    font-size: 13px; padding: 5px 10px; min-width: 120px; cursor: pointer;
+  }
+  .combo .caret { color: var(--text-3); font-size: 10px; margin-left: 8px; }
+  /* ---- 状态栏 ---- */
+  .statusbar {
+    height: 26px; flex: none;
+    border-top: 1px solid var(--border);
+    display: flex; align-items: center; padding: 0 12px; gap: 8px;
+    font-size: 12px; color: var(--text-2);
+  }
+  .statusbar .ok { color: var(--green); }
+  /* ---- 对话框 ---- */
+  .overlay {
+    position: absolute; inset: 0; background: rgba(0,0,0,.32);
+    display: none; align-items: center; justify-content: center; z-index: 10;
+  }
+  .overlay.open { display: flex; }
+  .dialog {
+    width: 400px; background: var(--card); border-radius: 8px;
+    box-shadow: 0 16px 48px rgba(0,0,0,.3); overflow: hidden;
+  }
+  .dialog .d-title { font-size: 15px; font-weight: 600; padding: 16px 20px 4px; }
+  .dialog .d-body { padding: 12px 20px 4px; font-size: 13px; color: var(--text-2); }
+  .dialog .d-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 16px 20px 18px; }
+  .field { margin-bottom: 12px; }
+  .field label { display: block; font-size: 12px; color: var(--text-2); margin-bottom: 4px; }
+  .field input, .field select {
+    width: 100%; font-size: 13px; padding: 6px 10px;
+    border: 1px solid var(--border); border-radius: 5px; font-family: inherit;
+    background: #fff; color: var(--text);
+  }
+  .field .hint { font-size: 11px; color: var(--text-3); margin-top: 3px; }
+  .field .err { font-size: 11px; color: var(--red); margin-top: 3px; }
+</style>
+</head>
+<body>
+
+<div class="note">方案 A 线框稿 · 点击左侧导航切换视图；「+ 添加规则」「删除」可预览对话框。<br>窗口建议尺寸 920×640（原 1020×720 平铺布局改为分视图后，单视图内容少，窗口可更紧凑）。</div>
+
+<div class="window">
+  <div class="titlebar">
+    <div class="app-icon"></div>
+    <div class="title">随心路由 · 网络接口策略管理器</div>
+    <div class="win-btn">—</div>
+    <div class="win-btn">▢</div>
+    <div class="win-btn close">✕</div>
+  </div>
+
+  <div class="body-row">
+    <nav class="sidebar">
+      <button class="nav-item active" data-view="overview">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></svg>
+        总览
+      </button>
+      <button class="nav-item" data-view="interfaces">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round"><rect x="2" y="4" width="20" height="7" rx="2"/><rect x="2" y="14" width="20" height="7" rx="2"/><line x1="6" y1="7.5" x2="6.01" y2="7.5"/><line x1="6" y1="17.5" x2="6.01" y2="17.5"/></svg>
+        网络接口
+      </button>
+      <button class="nav-item" data-view="rules">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>
+        路由规则
+        <span class="nav-count" id="rule-count">3</span>
+      </button>
+      <div class="spacer"></div>
+      <button class="nav-item" data-view="settings">
+        <svg viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        设置
+      </button>
+    </nav>
+
+    <main class="content">
+      <!-- ===== 总览 ===== -->
+      <section class="view active" id="view-overview">
+        <h2 class="view-title">总览</h2>
+        <div class="view-sub">当前网络状态与策略摘要</div>
+        <div class="card-row">
+          <div class="card">
+            <div class="label">当前默认出口</div>
+            <div class="big">WLAN <span class="badge blue">wifi</span></div>
+            <div class="sub">192.168.7.2/24 · 已启用</div>
+          </div>
+          <div class="card">
+            <div class="label">目标规则</div>
+            <div class="big">3 条</div>
+            <div class="sub">2 条已生效 · 1 条已禁用</div>
+          </div>
+          <div class="card">
+            <div class="label">后端</div>
+            <div class="big">Windows</div>
+            <div class="sub">IP Helper · IPv4 routes · 写操作需 UAC 提权</div>
+          </div>
+        </div>
+        <div class="card-row">
+          <div class="card" style="flex:2.2">
+            <div class="label">最近操作</div>
+            <div style="font-size:12.5px; line-height:2; color:var(--text-2)">
+              <div><span class="badge green">成功</span>&nbsp; 规则已添加：1.1.1.0/24 → 以太网</div>
+              <div><span class="badge green">成功</span>&nbsp; 默认出口已切换：以太网 → WLAN</div>
+              <div><span class="badge red">失败</span>&nbsp; 删除规则 10.0.0.0/8：需要管理员权限（已触发提权）</div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="label">快捷操作</div>
+            <div style="display:flex; flex-direction:column; gap:8px; margin-top:2px">
+              <button class="btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>刷新全部</button>
+              <button class="btn" onclick="switchView('rules')">管理规则</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===== 网络接口 ===== -->
+      <section class="view" id="view-interfaces">
+        <h2 class="view-title">网络接口</h2>
+        <div class="view-sub">点击行尾「设为默认」切换全局默认出口</div>
+        <div class="toolbar">
+          <button class="btn small"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>刷新</button>
+          <span class="count">7 个接口</span>
+        </div>
+        <div class="list-panel">
+          <div class="iface-row"><span class="iface-name">以太网</span><span class="badge blue">ethernet</span><span class="badge red">已断开</span><span class="iface-addr">fe80::7ec4:477d:dd91:baa8/64 &nbsp; 169.254.54.67/16</span><button class="btn small" disabled>设为默认</button></div>
+          <div class="iface-row"><span class="iface-name">VirtualBox Host-Only</span><span class="badge blue">ethernet</span><span class="badge green">已启用</span><span class="iface-addr">fe80::c462:1fe2:4608:1ad3/64 &nbsp; 192.168.56.1/24</span><button class="btn small">设为默认</button></div>
+          <div class="iface-row"><span class="iface-name">本地连接* 1</span><span class="badge blue">wifi</span><span class="badge red">已断开</span><span class="iface-addr">fe80::de9b:cf91:46e3:7cc3/64 &nbsp; 169.254.124.165/16</span><button class="btn small" disabled>设为默认</button></div>
+          <div class="iface-row"><span class="iface-name">本地连接* 2</span><span class="badge blue">wifi</span><span class="badge red">已断开</span><span class="iface-addr">fe80::dae8:bc0:7475:47cd/64 &nbsp; 169.254.163.39/16</span><button class="btn small" disabled>设为默认</button></div>
+          <div class="iface-row"><span class="iface-name">WLAN</span><span class="badge blue">wifi</span><span class="badge green">已启用</span><span class="badge gray">默认</span><span class="iface-addr">fe80::55c7:24c3:c1cd:2f26/64 &nbsp; 192.168.7.2/24</span><button class="btn small" disabled>当前默认</button></div>
+          <div class="iface-row"><span class="iface-name">蓝牙网络连接</span><span class="badge blue">ethernet</span><span class="badge red">已断开</span><span class="iface-addr">fe80::3f5f:f4eb:3b04:4419/64 &nbsp; 169.254.105.92/16</span><button class="btn small" disabled>设为默认</button></div>
+          <div class="iface-row"><span class="iface-name">Loopback Pseudo-Interface 1</span><span class="badge blue">loopback</span><span class="badge green">已启用</span><span class="iface-addr">::1/128 &nbsp; 127.0.0.1/8</span><button class="btn small" disabled>设为默认</button></div>
+        </div>
+      </section>
+
+      <!-- ===== 路由规则 ===== -->
+      <section class="view" id="view-rules">
+        <h2 class="view-title">路由规则</h2>
+        <div class="view-sub">目标 IP / 网段 → 指定出口接口的策略路由</div>
+        <div class="toolbar">
+          <button class="btn primary" onclick="openDialog('dlg-add')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>添加规则</button>
+          <button class="btn small"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>刷新</button>
+          <span class="count">3 条规则 · 2 条在系统路由表中生效</span>
+        </div>
+        <div class="table-panel">
+          <table>
+            <thead><tr><th>目标</th><th>出口接口</th><th>Metric</th><th>配置启用</th><th>系统状态</th><th style="width:60px">操作</th></tr></thead>
+            <tbody>
+              <tr>
+                <td class="mono">1.1.1.0/24</td><td>以太网</td><td>50</td>
+                <td><span class="toggle on"></span></td>
+                <td><span class="badge green">已生效</span></td>
+                <td><button class="btn text-danger small" onclick="openDialog('dlg-del')">🗑</button></td>
+              </tr>
+              <tr>
+                <td class="mono">10.0.0.0/8</td><td>以太网</td><td>—</td>
+                <td><span class="toggle"></span></td>
+                <td><span class="badge gray">已禁用</span></td>
+                <td><button class="btn text-danger small" onclick="openDialog('dlg-del')">🗑</button></td>
+              </tr>
+              <tr>
+                <td class="mono">sync.example.cn/32</td><td>VirtualBox Host-Only</td><td>100</td>
+                <td><span class="toggle on"></span></td>
+                <td><span class="badge red">缺失</span></td>
+                <td><button class="btn text-danger small" onclick="openDialog('dlg-del')">🗑</button></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ===== 设置 ===== -->
+      <section class="view" id="view-settings">
+        <h2 class="view-title">设置</h2>
+        <div class="view-sub">语言与后端信息</div>
+        <div class="settings-group">
+          <div class="settings-row">
+            <span class="s-label">界面语言</span>
+            <span class="s-desc">同时用于 CLI（--lang），选择后持久化到配置文件</span>
+            <span class="combo">zh-CN <span class="caret">▼</span></span>
+          </div>
+          <div class="settings-row">
+            <span class="s-label">主题</span>
+            <span class="s-desc">跟随 Fluent 预设</span>
+            <span class="combo">浅色 <span class="caret">▼</span></span>
+          </div>
+        </div>
+        <div class="settings-group">
+          <div class="settings-row">
+            <span class="s-label">后端</span>
+            <span class="s-desc">windows (IP Helper; IPv4 routes; UAC elevation)</span>
+          </div>
+          <div class="settings-row">
+            <span class="s-label">版本</span>
+            <span class="s-desc">wishroute 0.1.0</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===== 添加规则对话框 ===== -->
+      <div class="overlay" id="dlg-add">
+        <div class="dialog">
+          <div class="d-title">添加规则</div>
+          <div class="d-body">
+            <div class="field">
+              <label>目标 IP / 网段</label>
+              <input placeholder="例如 1.1.1.0/24 或 8.8.8.8/32">
+              <div class="hint">支持单 IP、CIDR 网段</div>
+            </div>
+            <div class="field">
+              <label>出口接口</label>
+              <select><option>以太网</option><option>VirtualBox Host-Only</option><option>WLAN</option><option>蓝牙网络连接</option></select>
+              <div class="hint">从已启用接口中选择（替代原自由文本输入，避免拼错接口名）</div>
+            </div>
+            <div class="field">
+              <label>Metric（可选）</label>
+              <input placeholder="留空使用系统默认">
+              <div class="err" style="display:none">示例：目标格式错误时的校验提示位置</div>
+            </div>
+          </div>
+          <div class="d-actions">
+            <button class="btn" onclick="closeDialog('dlg-add')">取消</button>
+            <button class="btn primary" onclick="closeDialog('dlg-add')">添加</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ===== 删除确认对话框 ===== -->
+      <div class="overlay" id="dlg-del">
+        <div class="dialog">
+          <div class="d-title">删除规则</div>
+          <div class="d-body">确定删除规则 <b>1.1.1.0/24 → 以太网</b> 吗？将同时从系统路由表中移除该路由。</div>
+          <div class="d-actions">
+            <button class="btn" onclick="closeDialog('dlg-del')">取消</button>
+            <button class="btn primary" style="background:var(--red); border-color:var(--red)" onclick="closeDialog('dlg-del')">删除</button>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <div class="statusbar"><span class="ok">● 就绪。</span><span style="margin-left:auto">windows (IP Helper; IPv4 routes; UAC elevation)</span></div>
+</div>
+
+<script>
+  function switchView(name) {
+    document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+    document.getElementById('view-' + name).classList.add('active');
+    document.querySelectorAll('.nav-item').forEach(n => n.classList.toggle('active', n.dataset.view === name));
+    document.querySelectorAll('.overlay').forEach(o => o.classList.remove('open'));
+  }
+  function openDialog(id) { document.getElementById(id).classList.add('open'); }
+  function closeDialog(id) { document.getElementById(id).classList.remove('open'); }
+  document.querySelectorAll('.nav-item').forEach(n => n.addEventListener('click', () => switchView(n.dataset.view)));
+  document.querySelectorAll('.overlay').forEach(o => o.addEventListener('click', e => { if (e.target === o) o.classList.remove('open'); }));
+</script>
+</body>
+</html>

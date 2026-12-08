@@ -1,0 +1,903 @@
+//! 视图构建（UI 重设计 · 方案 A）：总览 / 网络接口 / 路由规则 / 设置。
+//!
+//! 每个视图是一个纯构建函数：从 [`SharedUi`] 取信号与模型，装配部件树。
+//! 跨视图交互（如总览页“管理规则”跳转）通过 `selected_tab` 信号完成。
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use teksilo::prelude::*;
+use teksilo::widgets::{
+    Badge, Button, ButtonVariant, Card, CellContext, Column, ColumnWidth, ComboBox, Dialog,
+    DialogContent, Expand, GroupBox, HStack, IconLocation, IconWidget, MessageBox,
+    MessageBoxButtons, MinSize, Padding, Repeater, ScrollArea, Spacer, StandardButton, StatusBar,
+    TabId, TabInfo, TabWidget, TableView, TextWidget, TextInput, Toggle, VStack,
+};
+
+use super::{error_text, report_text, HistoryEntry, RuleRowData, LOCALES};
+use crate::model::{InterfaceId, InterfaceInfo, MutationPlan, MutationStep, RuleId, Target};
+
+/// 行内小图标（feather 风格线性图标，颜色由主题接管）。
+const SVG_DASHBOARD: &str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><rect x='3' y='3' width='7' height='7'/><rect x='14' y='3' width='7' height='7'/><rect x='14' y='14' width='7' height='7'/><rect x='3' y='14' width='7' height='7'/></svg>";
+const SVG_NETWORK: &str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><rect x='2' y='2' width='20' height='8' rx='2' ry='2'/><rect x='2' y='14' width='20' height='8' rx='2' ry='2'/><line x1='6' y1='6' x2='6.01' y2='6'/><line x1='6' y1='18' x2='6.01' y2='18'/></svg>";
+const SVG_LIST: &str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><line x1='8' y1='6' x2='21' y2='6'/><line x1='8' y1='12' x2='21' y2='12'/><line x1='8' y1='18' x2='21' y2='18'/><line x1='3' y1='6' x2='3.01' y2='6'/><line x1='3' y1='12' x2='3.01' y2='12'/><line x1='3' y1='18' x2='3.01' y2='18'/></svg>";
+const SVG_SETTINGS: &str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><line x1='4' y1='21' x2='4' y2='14'/><line x1='4' y1='10' x2='4' y2='3'/><line x1='12' y1='21' x2='12' y2='12'/><line x1='12' y1='8' x2='12' y2='3'/><line x1='20' y1='21' x2='20' y2='16'/><line x1='20' y1='12' x2='20' y2='3'/><line x1='1' y1='14' x2='7' y2='14'/><line x1='9' y1='8' x2='15' y2='8'/><line x1='17' y1='16' x2='23' y2='16'/></svg>";
+const SVG_REFRESH: &str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><polyline points='23 4 23 10 17 10'/><path d='M20.49 15a9 9 0 1 1-2.12-9.36L23 10'/></svg>";
+const SVG_PLUS: &str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><line x1='12' y1='5' x2='12' y2='19'/><line x1='5' y1='12' x2='19' y2='12'/></svg>";
+const SVG_TRASH: &str = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='#000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><polyline points='3 6 5 6 21 6'/><path d='M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2'/></svg>";
+
+/// 各视图共享的可克隆句柄：信号、列表模型与服务句柄。
+pub(crate) struct SharedUi {
+    pub(crate) service: Arc<crate::CoreService>,
+    pub(crate) interfaces_model: teksilo::data::ListModel<InterfaceInfo>,
+    pub(crate) rules_model: teksilo::data::ListModel<RuleRowData>,
+    pub(crate) history_model: teksilo::data::ListModel<HistoryEntry>,
+    pub(crate) default_name: Signal<String>,
+    pub(crate) default_detail: Signal<String>,
+    pub(crate) status: Signal<String>,
+    pub(crate) status_role: Signal<TextRole>,
+    pub(crate) interfaces_hint: Signal<String>,
+    pub(crate) rules_hint: Signal<String>,
+    pub(crate) interfaces_count: Signal<String>,
+    pub(crate) rules_big: Signal<String>,
+    pub(crate) rules_detail: Signal<String>,
+    pub(crate) target_input: Signal<String>,
+    pub(crate) metric_input: Signal<String>,
+    pub(crate) rule_iface: Signal<Option<InterfaceInfo>>,
+    pub(crate) lang_selected: Signal<Option<String>>,
+    pub(crate) selected_tab: Signal<Option<TabId>>,
+    pub(crate) tab_overview: TabId,
+    pub(crate) tab_interfaces: TabId,
+    pub(crate) tab_rules: TabId,
+    pub(crate) tab_settings: TabId,
+    pub(crate) refresh: Rc<dyn Fn()>,
+}
+
+impl Clone for SharedUi {
+    fn clone(&self) -> Self {
+        Self {
+            service: Arc::clone(&self.service),
+            interfaces_model: self.interfaces_model.clone(),
+            rules_model: self.rules_model.clone(),
+            history_model: self.history_model.clone(),
+            default_name: self.default_name.clone(),
+            default_detail: self.default_detail.clone(),
+            status: self.status.clone(),
+            status_role: self.status_role.clone(),
+            interfaces_hint: self.interfaces_hint.clone(),
+            rules_hint: self.rules_hint.clone(),
+            interfaces_count: self.interfaces_count.clone(),
+            rules_big: self.rules_big.clone(),
+            rules_detail: self.rules_detail.clone(),
+            target_input: self.target_input.clone(),
+            metric_input: self.metric_input.clone(),
+            rule_iface: self.rule_iface.clone(),
+            lang_selected: self.lang_selected.clone(),
+            selected_tab: self.selected_tab.clone(),
+            tab_overview: self.tab_overview,
+            tab_interfaces: self.tab_interfaces,
+            tab_rules: self.tab_rules,
+            tab_settings: self.tab_settings,
+            refresh: Rc::clone(&self.refresh),
+        }
+    }
+}
+
+impl SharedUi {
+    /// 写状态栏并记入“最近操作”历史。
+    pub(crate) fn set_status(&self, text: String, role: TextRole) {
+        super::note_status(&self.history_model, &self.status, &self.status_role, text, role);
+    }
+}
+
+/// 刷新并提示（读操作，无需提权）。
+fn refresh_action(shared: &SharedUi) {
+    (shared.refresh)();
+    shared.set_status(tr!(gui_status_refreshed()).resolve_now(), TextRole::Secondary);
+}
+
+/// 窗口根部：左侧导航（四个视图）+ 底部全局状态栏。
+pub(crate) fn build_root(shared: &SharedUi) -> Box<dyn Widget> {
+    let tabs = TabWidget::new(shared.selected_tab.clone())
+        .vertical()
+        .static_tab_factory_with_id(
+            shared.tab_overview,
+            TabInfo::new()
+                .title(tr!(gui_nav_overview()))
+                .icon(|| IconWidget::from_svg(SVG_DASHBOARD).icon_size(16.0)),
+            {
+                let shared = shared.clone();
+                move |_| view_overview(&shared)
+            },
+        )
+        .static_tab_factory_with_id(
+            shared.tab_interfaces,
+            TabInfo::new()
+                .title(tr!(gui_nav_interfaces()))
+                .icon(|| IconWidget::from_svg(SVG_NETWORK).icon_size(16.0)),
+            {
+                let shared = shared.clone();
+                move |_| view_interfaces(&shared)
+            },
+        )
+        .static_tab_factory_with_id(
+            shared.tab_rules,
+            TabInfo::new()
+                .title(tr!(gui_nav_rules()))
+                .icon(|| IconWidget::from_svg(SVG_LIST).icon_size(16.0)),
+            {
+                let shared = shared.clone();
+                move |_| view_rules(&shared)
+            },
+        )
+        .static_tab_factory_with_id(
+            shared.tab_settings,
+            TabInfo::new()
+                .title(tr!(gui_nav_settings()))
+                .icon(|| IconWidget::from_svg(SVG_SETTINGS).icon_size(16.0)),
+            {
+                let shared = shared.clone();
+                move |_| view_settings(&shared)
+            },
+        );
+
+    let status_bar = StatusBar::new().child(
+        TextWidget::new(lit!(""))
+            .style(TextStyleRole::Small)
+            .color(shared.status_role.clone())
+            .text(shared.status.clone()),
+    );
+
+    Box::new(
+        VStack::new()
+            .spacing(0.0)
+            .child(Expand::vertical().child(tabs))
+            .child(status_bar),
+    )
+}
+
+// ---- 总览 ----
+
+fn view_overview(shared: &SharedUi) -> Box<dyn Widget> {
+    let platform = shared.service.capabilities().platform.clone();
+    let refresh_all = {
+        let shared = shared.clone();
+        Button::new(tr!(gui_overview_refresh_all()))
+            .icon(
+                IconWidget::from_svg(SVG_REFRESH).icon_size(14.0),
+                IconLocation::Leading,
+            )
+            .on_activate_fn(move |_ctx| refresh_action(&shared))
+    };
+    let manage_rules = {
+        let shared = shared.clone();
+        Button::new(tr!(gui_overview_manage_rules())).on_activate_fn(move |_ctx| {
+            shared.selected_tab.set(Some(shared.tab_rules));
+        })
+    };
+
+    Box::new(Padding::uniform(20.0).child(
+        VStack::new()
+            .spacing(12.0)
+            .child(
+                TextWidget::new(tr!(gui_nav_overview())).style(TextStyleRole::BodyBold),
+            )
+            .child(
+                TextWidget::new(tr!(gui_overview_sub()))
+                    .style(TextStyleRole::Small)
+                    .color(TextRole::Secondary),
+            )
+            .child(
+                HStack::new()
+                    .spacing(12.0)
+                    .child(Expand::horizontal().child(default_card(shared)))
+                    .child(Expand::horizontal().child(rules_card(shared)))
+                    .child(Expand::horizontal().child(backend_card(&platform))),
+            )
+            .child(
+                HStack::new().spacing(12.0)
+                    .child(
+                        MinSize::new(0.0, 180.0)
+                            .child(Expand::horizontal().child(recent_card(shared))),
+                    )
+                    .child(quick_card(vec![refresh_all, manage_rules])),
+            ),
+    ))
+}
+
+fn default_card(shared: &SharedUi) -> Card {
+    Card::new().content(Padding::uniform(14.0).child(
+        VStack::new()
+            .spacing(4.0)
+            .child(
+                TextWidget::new(tr!(gui_overview_card_default()))
+                    .style(TextStyleRole::Small)
+                    .color(TextRole::Secondary),
+            )
+            .child(
+                TextWidget::new(lit!(""))
+                    .style(TextStyleRole::BodyBold)
+                    .text(shared.default_name.clone()),
+            )
+            .child(
+                TextWidget::new(lit!(""))
+                    .style(TextStyleRole::Small)
+                    .color(TextRole::Secondary)
+                    .text(shared.default_detail.clone()),
+            ),
+    ))
+}
+
+fn rules_card(shared: &SharedUi) -> Card {
+    Card::new().content(Padding::uniform(14.0).child(
+        VStack::new()
+            .spacing(4.0)
+            .child(
+                TextWidget::new(tr!(gui_overview_card_rules()))
+                    .style(TextStyleRole::Small)
+                    .color(TextRole::Secondary),
+            )
+            .child(
+                TextWidget::new(lit!(""))
+                    .style(TextStyleRole::BodyBold)
+                    .text(shared.rules_big.clone()),
+            )
+            .child(
+                TextWidget::new(lit!(""))
+                    .style(TextStyleRole::Small)
+                    .color(TextRole::Secondary)
+                    .text(shared.rules_detail.clone()),
+            ),
+    ))
+}
+
+fn backend_card(platform: &str) -> Card {
+    Card::new().content(Padding::uniform(14.0).child(
+        VStack::new()
+            .spacing(4.0)
+            .child(
+                TextWidget::new(tr!(gui_overview_card_backend()))
+                    .style(TextStyleRole::Small)
+                    .color(TextRole::Secondary),
+            )
+            .child(TextWidget::new(lit!(platform)).style(TextStyleRole::BodyBold)),
+    ))
+}
+
+fn recent_card(shared: &SharedUi) -> Card {
+    Card::new().content(Padding::uniform(8.0).child(
+        ScrollArea::new().child(Repeater::new(
+            shared.history_model.clone(),
+            |entry: &HistoryEntry| history_row(entry),
+        )),
+    ))
+}
+
+fn quick_card(buttons: Vec<Button>) -> Card {
+    let mut stack = VStack::new().spacing(8.0);
+    for button in buttons {
+        stack = stack.child(button);
+    }
+    Card::new().content(Padding::uniform(14.0).child(stack))
+}
+
+fn history_row(entry: &HistoryEntry) -> Box<dyn Widget> {
+    let (label, role) = match entry.role {
+        TextRole::Success => (tr!(gui_hist_success()).resolve_now(), TextRole::Success),
+        TextRole::Error => (tr!(gui_hist_failure()).resolve_now(), TextRole::Error),
+        _ => (tr!(gui_hist_info()).resolve_now(), TextRole::Secondary),
+    };
+    Box::new(Padding::uniform(4.0).child(
+        HStack::new()
+            .spacing(8.0)
+            .child(
+                Badge::new(lit!(label))
+                    .background(SurfaceRole::Sunken)
+                    .text_role(role),
+            )
+            .child(
+                TextWidget::new(lit!(entry.text.clone()))
+                    .style(TextStyleRole::Small)
+                    .single_line(),
+            ),
+    ))
+}
+
+// ---- 网络接口 ----
+
+fn view_interfaces(shared: &SharedUi) -> Box<dyn Widget> {
+    let refresh_btn = {
+        let shared = shared.clone();
+        Button::new(tr!(gui_refresh()))
+            .variant(ButtonVariant::Tinted)
+            .icon(
+                IconWidget::from_svg(SVG_REFRESH).icon_size(14.0),
+                IconLocation::Leading,
+            )
+            .on_activate_fn(move |_ctx| refresh_action(&shared))
+    };
+    Box::new(Padding::uniform(20.0).child(
+        VStack::new()
+            .spacing(12.0)
+            .child(
+                TextWidget::new(tr!(gui_interfaces())).style(TextStyleRole::BodyBold),
+            )
+            .child(
+                TextWidget::new(tr!(gui_interfaces_sub()))
+                    .style(TextStyleRole::Small)
+                    .color(TextRole::Secondary),
+            )
+            .child(
+                HStack::new()
+                    .spacing(10.0)
+                    .child(refresh_btn)
+                    .child(Spacer::new())
+                    .child(
+                        TextWidget::new(lit!(""))
+                            .style(TextStyleRole::Small)
+                            .color(TextRole::Secondary)
+                            .text(shared.interfaces_count.clone()),
+                    ),
+            )
+            .child(
+                Expand::vertical().child(
+                    Card::new().content(Padding::uniform(6.0).child(ScrollArea::new().child(
+                        Repeater::new(shared.interfaces_model.clone(), {
+                            let shared = shared.clone();
+                            move |info: &InterfaceInfo| interface_row(&shared, info)
+                        }),
+                    ))),
+                ),
+            )
+            .child(
+                TextWidget::new(lit!(""))
+                    .style(TextStyleRole::Small)
+                    .color(TextRole::Secondary)
+                    .text(shared.interfaces_hint.clone()),
+            ),
+    ))
+}
+
+/// 接口列表的一行：徽章 + 地址 + 行尾“设为默认”。
+fn interface_row(shared: &SharedUi, info: &InterfaceInfo) -> Box<dyn Widget> {
+    let kind_badge = Badge::new(lit!(info.kind.clone()));
+    let state_badge = if info.is_up {
+        Badge::new(tr!(cmd_list_up()))
+            .background(SurfaceRole::Sunken)
+            .text_role(TextRole::Success)
+    } else {
+        Badge::new(tr!(cmd_list_down()))
+            .background(SurfaceRole::Sunken)
+            .text_role(TextRole::Error)
+    };
+    let default_badge = if info.is_default {
+        Some(
+            Badge::new(tr!(cmd_list_default()))
+                .background(SurfaceRole::Sunken)
+                .text_role(TextRole::Accent),
+        )
+    } else {
+        None
+    };
+    let addresses = info.addresses.join("   ");
+
+    let settable = info.is_up && !info.is_default;
+    let button_label = if info.is_default {
+        tr!(gui_iface_current_default()).resolve_now()
+    } else {
+        tr!(gui_set_default()).resolve_now()
+    };
+    let set_default_btn = Button::new(lit!(button_label))
+        .variant(ButtonVariant::Tinted)
+        .enabled(Signal::new(settable))
+        .on_activate_fn(set_default_handler(shared, info.name.clone()));
+
+    Box::new(MinSize::new(0.0, 34.0).child(Padding::uniform(4.0).child(
+        HStack::new()
+            .spacing(10.0)
+            .child(
+                MinSize::new(200.0, 0.0).child(
+                    TextWidget::new(lit!(info.name.clone()))
+                        .style(TextStyleRole::BodyBold)
+                        .single_line(),
+                ),
+            )
+            .child(kind_badge)
+            .child(state_badge)
+            .child_opt(default_badge)
+            .child(
+                Expand::horizontal().child(
+                    TextWidget::new(lit!(addresses))
+                        .style(TextStyleRole::Small)
+                        .color(TextRole::Secondary)
+                        .single_line(),
+                ),
+            )
+            .child(set_default_btn),
+    )))
+}
+
+/// “设为默认”按钮处理器：生成 `SetDefaultInterface` 计划并经提权 Broker 执行。
+fn set_default_handler(shared: &SharedUi, name: String) -> impl Fn(&mut EventContext) + 'static {
+    let shared = shared.clone();
+    move |_ctx: &mut EventContext| {
+        let plan = MutationPlan::single(MutationStep::SetDefaultInterface {
+            interface: InterfaceId::new(name.clone()),
+        });
+        match crate::elevation::run_with_broker(&shared.service, &plan) {
+            Ok(report) if report.is_success() => {
+                shared.set_status(
+                    tr!(gui_status_default_changed(interface = name.clone())).resolve_now(),
+                    TextRole::Success,
+                );
+                (shared.refresh)();
+            }
+            Ok(report) => shared.set_status(report_text(&report), TextRole::Error),
+            Err(err) => shared.set_status(error_text(&err), TextRole::Error),
+        }
+    }
+}
+
+// ---- 路由规则 ----
+
+fn view_rules(shared: &SharedUi) -> Box<dyn Widget> {
+    let add_dialog = {
+        let shared = shared.clone();
+        Dialog::new(tr!(gui_add_rule()))
+            .trigger(
+                Button::new(tr!(gui_add_rule()))
+                    .variant(ButtonVariant::Filled)
+                    .icon(
+                        IconWidget::from_svg(SVG_PLUS).icon_size(14.0),
+                        IconLocation::Leading,
+                    ),
+            )
+            .content(move || add_rule_content(&shared))
+    };
+    let refresh_btn = {
+        let shared = shared.clone();
+        Button::new(tr!(gui_refresh()))
+            .variant(ButtonVariant::Tinted)
+            .icon(
+                IconWidget::from_svg(SVG_REFRESH).icon_size(14.0),
+                IconLocation::Leading,
+            )
+            .on_activate_fn(move |_ctx| refresh_action(&shared))
+    };
+
+    Box::new(Padding::uniform(20.0).child(
+        VStack::new()
+            .spacing(12.0)
+            .child(TextWidget::new(tr!(gui_rules())).style(TextStyleRole::BodyBold))
+            .child(
+                TextWidget::new(tr!(gui_rules_sub()))
+                    .style(TextStyleRole::Small)
+                    .color(TextRole::Secondary),
+            )
+            .child(
+                HStack::new()
+                    .spacing(10.0)
+                    .child(add_dialog)
+                    .child(refresh_btn)
+                    .child(Spacer::new())
+                    .child(
+                        TextWidget::new(lit!(""))
+                            .style(TextStyleRole::Small)
+                            .color(TextRole::Secondary)
+                            .text(shared.rules_detail.clone()),
+                    ),
+            )
+            .child(
+                TextWidget::new(lit!(""))
+                    .style(TextStyleRole::Small)
+                    .color(TextRole::Secondary)
+                    .text(shared.rules_hint.clone()),
+            )
+            .child(
+                Expand::vertical().child(
+                    Card::new()
+                        .content(ScrollArea::new().child(rule_table(shared))),
+                ),
+            ),
+    ))
+}
+
+/// 规则表：目标 / 出口接口 / Metric / 启用开关 / 系统状态 / 操作。
+fn rule_table(shared: &SharedUi) -> TableView<RuleRowData> {
+    let columns = vec![
+        Column::new(
+            "target",
+            tr!(gui_rule_target()),
+            move |row: &RuleRowData, _cell: &CellContext| {
+                Box::new(
+                    TextWidget::new(lit!(row.target.clone()))
+                        .style(TextStyleRole::BodyBold)
+                        .single_line(),
+                ) as Box<dyn Widget>
+            },
+        )
+        .width(ColumnWidth::Flex(2.2)),
+        Column::new(
+            "interface",
+            tr!(gui_rule_interface()),
+            |row: &RuleRowData, _cell: &CellContext| {
+                Box::new(TextWidget::new(lit!(row.interface.clone())).single_line())
+                    as Box<dyn Widget>
+            },
+        )
+        .width(ColumnWidth::Flex(1.4)),
+        Column::new(
+            "metric",
+            tr!(gui_rule_metric()),
+            |row: &RuleRowData, _cell: &CellContext| {
+                let text = row
+                    .metric
+                    .map(|m| format!("metric {m}"))
+                    .unwrap_or_else(|| tr!(gui_metric_none()).resolve_now());
+                Box::new(
+                    TextWidget::new(lit!(text))
+                        .style(TextStyleRole::Small)
+                        .color(TextRole::Secondary),
+                ) as Box<dyn Widget>
+            },
+        )
+        .width(ColumnWidth::Fixed(90.0)),
+        Column::new(
+            "enabled",
+            tr!(gui_rules_col_enabled()),
+            {
+                let shared = shared.clone();
+                move |row: &RuleRowData, _cell: &CellContext| {
+                    let state = Signal::new(row.enabled);
+                    let handler = toggle_rule_handler(&shared, row.clone(), state.clone());
+                    Box::new(Toggle::new(state).on_change(handler)) as Box<dyn Widget>
+                }
+            },
+        )
+        .width(ColumnWidth::Fixed(80.0)),
+        Column::new(
+            "system",
+            tr!(gui_rules_col_system()),
+            |row: &RuleRowData, _cell: &CellContext| {
+                let badge = if !row.enabled {
+                    Badge::new(tr!(cmd_rule_state_disabled()))
+                        .background(SurfaceRole::Sunken)
+                        .text_role(TextRole::Secondary)
+                } else if row.in_system {
+                    Badge::new(tr!(cmd_rule_state_active()))
+                        .background(SurfaceRole::Sunken)
+                        .text_role(TextRole::Success)
+                } else {
+                    Badge::new(tr!(cmd_rule_state_stale()))
+                        .background(SurfaceRole::Sunken)
+                        .text_role(TextRole::Error)
+                };
+                Box::new(badge) as Box<dyn Widget>
+            },
+        )
+        .width(ColumnWidth::Fixed(190.0)),
+        Column::new(
+            "action",
+            tr!(gui_rules_col_action()),
+            {
+                let shared = shared.clone();
+                move |row: &RuleRowData, _cell: &CellContext| {
+                    let shared = shared.clone();
+                    let row = row.clone();
+                    Box::new(
+                        Button::new(tr!(gui_remove_rule()))
+                            .variant(ButtonVariant::Destructive)
+                            .icon(
+                                IconWidget::from_svg(SVG_TRASH).icon_size(13.0),
+                                IconLocation::Leading,
+                            )
+                            .on_activate_fn(move |ctx| {
+                                confirm_remove(&shared, row.clone(), ctx)
+                            }),
+                    ) as Box<dyn Widget>
+                }
+            },
+        )
+        .width(ColumnWidth::Fixed(130.0)),
+    ];
+    TableView::new(shared.rules_model.clone()).columns(columns)
+}
+
+/// 删除前的确认框：删除是提权写操作，避免误删。
+fn confirm_remove(shared: &SharedUi, row: RuleRowData, ctx: &mut EventContext) {
+    let shared_for_result = shared.clone();
+    let row_for_result = row.clone();
+    MessageBox::question(tr!(gui_delete_rule_title()))
+        .text(tr!(gui_delete_rule_text(
+            target = row.target.clone(),
+            interface = row.interface.clone()
+        )))
+        .buttons(MessageBoxButtons::OkCancel)
+        .on_result(move |result, _ctx| {
+            if matches!(result.button, StandardButton::Ok) {
+                remove_rule(&shared_for_result, &row_for_result);
+            }
+        })
+        .present(ctx);
+}
+
+/// 删除规则：从系统移除（若在），并清掉持久化定义。
+fn remove_rule(shared: &SharedUi, row: &RuleRowData) {
+    if row.in_system {
+        let plan = MutationPlan::single(MutationStep::RemoveTargetRoute {
+            rule_id: RuleId::new(row.rule_id.clone()),
+        });
+        match crate::elevation::run_with_broker(&shared.service, &plan) {
+            Ok(report) if report.is_success() => {}
+            Ok(report) => {
+                shared.set_status(report_text(&report), TextRole::Error);
+                return;
+            }
+            Err(err) => {
+                shared.set_status(error_text(&err), TextRole::Error);
+                return;
+            }
+        }
+    }
+    let mut config = crate::config::load_config().unwrap_or_default();
+    config.remove_rule(&row.target);
+    let _ = crate::config::save_config(&config);
+    shared.set_status(
+        tr!(gui_status_rule_removed(rule = row.rule_id.clone())).resolve_now(),
+        TextRole::Success,
+    );
+    (shared.refresh)();
+}
+
+/// 启停开关：切换即经 Broker 落到系统路由，并同步配置意图。
+fn toggle_rule_handler(
+    shared: &SharedUi,
+    row: RuleRowData,
+    state: Signal<bool>,
+) -> impl Fn(bool, &mut EventContext) + 'static {
+    let shared = shared.clone();
+    move |new_enabled: bool, _ctx: &mut EventContext| {
+        let parsed = match Target::parse(&row.target) {
+            Ok(target) => target,
+            Err(err) => {
+                shared.set_status(
+                    tr!(error_invalid_target(detail =
+                        format!("{}: {err}", row.target.clone())))
+                    .resolve_now(),
+                    TextRole::Error,
+                );
+                state.set(!new_enabled);
+                return;
+            }
+        };
+        let step = if new_enabled {
+            MutationStep::AddTargetRoute {
+                target: parsed,
+                interface: InterfaceId::new(row.interface.clone()),
+                metric: row.metric,
+            }
+        } else {
+            MutationStep::RemoveTargetRoute {
+                rule_id: RuleId::new(row.rule_id.clone()),
+            }
+        };
+        let plan = MutationPlan::single(step);
+        match crate::elevation::run_with_broker(&shared.service, &plan) {
+            Ok(report) if report.is_success() => {
+                // 同步持久化意图；系统态与配置态保持一致。
+                let mut config = crate::config::load_config().unwrap_or_default();
+                if new_enabled {
+                    config.upsert_rule(crate::config::PersistedRule {
+                        target: row.target.clone(),
+                        interface: row.interface.clone(),
+                        metric: row.metric,
+                        enabled: true,
+                    });
+                }
+                config.set_rule_enabled(&row.target, new_enabled);
+                let _ = crate::config::save_config(&config);
+                let text = if new_enabled {
+                    tr!(cmd_rule_enable_applied(target = row.target.clone())).resolve_now()
+                } else {
+                    tr!(cmd_rule_disable_applied(target = row.target.clone())).resolve_now()
+                };
+                shared.set_status(text, TextRole::Success);
+                (shared.refresh)();
+            }
+            Ok(report) => {
+                state.set(!new_enabled);
+                shared.set_status(report_text(&report), TextRole::Error);
+            }
+            Err(err) => {
+                state.set(!new_enabled);
+                shared.set_status(error_text(&err), TextRole::Error);
+            }
+        }
+    }
+}
+
+/// “添加规则”对话框内容：目标 / 出口接口（下拉）/ Metric（可选）。
+fn add_rule_content(shared: &SharedUi) -> DialogContent {
+    let shared_for_add = shared.clone();
+    DialogContent::new()
+        .title(tr!(gui_add_rule()))
+        .supporting_text(tr!(gui_add_rule_hint()))
+        .body(
+            VStack::new()
+                .spacing(10.0)
+                .child(
+                    VStack::new().spacing(4.0).child(
+                        TextWidget::new(tr!(gui_rule_target()))
+                            .style(TextStyleRole::Small)
+                            .color(TextRole::Secondary),
+                    ).child(
+                        TextInput::new(shared.target_input.clone())
+                            .placeholder(tr!(gui_rule_target_placeholder())),
+                    ),
+                )
+                .child(
+                    VStack::new().spacing(4.0)
+                        .child(
+                            TextWidget::new(tr!(gui_rule_interface()))
+                                .style(TextStyleRole::Small)
+                                .color(TextRole::Secondary),
+                        )
+                        .child(
+                            ComboBox::from_model(
+                                shared.interfaces_model.clone(),
+                                shared.rule_iface.clone(),
+                                |info: &InterfaceInfo| lit!(info.name.clone()),
+                            )
+                            .placeholder(tr!(gui_rule_interface())),
+                        ),
+                )
+                .child(
+                    VStack::new().spacing(4.0)
+                        .child(
+                            TextWidget::new(tr!(gui_rule_metric()))
+                                .style(TextStyleRole::Small)
+                                .color(TextRole::Secondary),
+                        )
+                        .child(
+                            TextInput::new(shared.metric_input.clone())
+                                .placeholder(tr!(gui_rule_metric_placeholder())),
+                        ),
+                ),
+        )
+        .footer(
+            HStack::new()
+                .spacing(10.0)
+                .child(Spacer::new())
+                .child(Button::new(tr!(gui_cancel())).on_activate_fn(|ctx| {
+                    ctx.dismiss_modal();
+                }))
+                .child(
+                    Button::new(tr!(gui_confirm_add()))
+                        .variant(ButtonVariant::Filled)
+                        .icon(
+                            IconWidget::from_svg(SVG_PLUS).icon_size(14.0),
+                            IconLocation::Leading,
+                        )
+                        .on_activate_fn(move |ctx| add_rule_apply(&shared_for_add, ctx)),
+                ),
+        )
+}
+
+/// 应用“添加规则”：校验输入 → 生成计划 → 经提权 Broker 执行 → 持久化。
+fn add_rule_apply(shared: &SharedUi, ctx: &mut EventContext) {
+    let target_text = shared.target_input.get();
+    let Some(info) = shared.rule_iface.get() else {
+        shared.set_status(tr!(gui_error_no_interface()).resolve_now(), TextRole::Error);
+        return;
+    };
+    let target = match Target::parse(&target_text) {
+        Ok(target) => target,
+        Err(err) => {
+            shared.set_status(
+                tr!(error_invalid_target(detail = format!("{target_text}: {err}"))).resolve_now(),
+                TextRole::Error,
+            );
+            return;
+        }
+    };
+    let metric_value = shared.metric_input.get().trim().parse::<u32>().ok();
+    let plan = MutationPlan::single(MutationStep::AddTargetRoute {
+        target: target.clone(),
+        interface: InterfaceId::new(info.name.clone()),
+        metric: metric_value,
+    });
+    match crate::elevation::run_with_broker(&shared.service, &plan) {
+        Ok(report) if report.is_success() => {
+            // GUI 添加的规则同时持久化（设计文档 §5.3 常用规则）。
+            let mut config = crate::config::load_config().unwrap_or_default();
+            config.upsert_rule(crate::config::PersistedRule {
+                target: target.to_canonical_string(),
+                interface: info.name.clone(),
+                metric: metric_value,
+                enabled: true,
+            });
+            let _ = crate::config::save_config(&config);
+            shared.set_status(
+                tr!(gui_status_rule_added(
+                    target = target_text.clone(),
+                    interface = info.name.clone(),
+                ))
+                .resolve_now(),
+                TextRole::Success,
+            );
+            shared.target_input.set(String::new());
+            shared.metric_input.set(String::new());
+            (shared.refresh)();
+            ctx.dismiss_modal();
+        }
+        Ok(report) => shared.set_status(report_text(&report), TextRole::Error),
+        Err(err) => shared.set_status(error_text(&err), TextRole::Error),
+    }
+}
+
+// ---- 设置 ----
+
+fn view_settings(shared: &SharedUi) -> Box<dyn Widget> {
+    let platform = shared.service.capabilities().platform.clone();
+    let language_box = ComboBox::new(LOCALES, shared.lang_selected.clone())
+        .on_select(on_language_handler(shared));
+
+    Box::new(Padding::uniform(20.0).child(
+        VStack::new()
+            .spacing(12.0)
+            .child(
+                TextWidget::new(tr!(gui_nav_settings())).style(TextStyleRole::BodyBold),
+            )
+            .child(
+                TextWidget::new(tr!(gui_settings_sub()))
+                    .style(TextStyleRole::Small)
+                    .color(TextRole::Secondary),
+            )
+            .child(
+                GroupBox::new(tr!(gui_language())).child(
+                    HStack::new()
+                        .spacing(10.0)
+                        .child(language_box)
+                        .child(Spacer::new())
+                        .child(
+                            TextWidget::new(tr!(gui_settings_language_desc()))
+                                .style(TextStyleRole::Small)
+                                .color(TextRole::Secondary),
+                        ),
+                ),
+            )
+            .child(
+                GroupBox::new(tr!(gui_settings_backend())).child(
+                    VStack::new().spacing(6.0)
+                        .child(
+                            TextWidget::new(lit!(platform))
+                                .style(TextStyleRole::Small)
+                                .color(TextRole::Secondary),
+                        )
+                        .child(
+                            TextWidget::new(tr!(gui_app_version(
+                                version = env!("CARGO_PKG_VERSION").to_string()
+                            )))
+                            .style(TextStyleRole::Small)
+                            .color(TextRole::Secondary),
+                        ),
+                ),
+            ),
+    ))
+}
+
+/// 语言切换：运行时切换并持久化（设计文档 §6.3）。
+fn on_language_handler(shared: &SharedUi) -> impl Fn(&String, &mut EventContext) + 'static {
+    let shared = shared.clone();
+    move |locale: &String, ctx: &mut EventContext| {
+        ctx.set_locale(locale.clone());
+        let mut config = crate::config::load_config().unwrap_or_default();
+        config.lang = Some(locale.clone());
+        if let Err(err) = crate::config::save_config(&config) {
+            shared.set_status(
+                tr!(error_config_error(detail = err.to_string())).resolve_now(),
+                TextRole::Error,
+            );
+        }
+    }
+}

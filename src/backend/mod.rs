@@ -11,6 +11,18 @@ pub mod windows_backend;
 #[cfg(windows)]
 pub mod windows_route;
 
+#[cfg(target_os = "linux")]
+pub mod linux_backend;
+
+#[cfg(target_os = "linux")]
+pub mod linux_route;
+
+#[cfg(target_os = "macos")]
+pub mod macos_backend;
+
+/// macOS 的解析逻辑是纯函数，不做 cfg 门控，fixture 测试可在任意平台运行。
+pub mod macos_parse;
+
 pub use contract::NetworkBackend;
 pub use mock::{MockBackend, MockFault};
 
@@ -45,7 +57,15 @@ fn builtin_backend() -> Box<dyn NetworkBackend> {
     {
         Box::new(windows_backend::WindowsBackend::new())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        Box::new(linux_backend::LinuxBackend::new())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Box::new(macos_backend::MacosBackend::new())
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         Box::new(NotImplementedBackend::new())
     }
