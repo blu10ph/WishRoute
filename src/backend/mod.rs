@@ -18,10 +18,29 @@ use crate::error::BackendError;
 
 /// 平台默认后端工厂。
 ///
-/// - Windows：只读自检后端（写路径 Phase 2 接入）。
-/// - Linux / macOS：后端尚未集成（Phase 0 Linux / Phase 3 macOS），
-///   返回 `NotImplementedBackend`，以类型化错误拒绝全部操作。
+/// 加载顺序（设计文档 §4.1）：
+/// 1. 尝试动态加载当前 OS 插件（`wishroute-plugin-<os>`，含 ABI 版本
+///    与接口哈希校验，不匹配即拒绝）；
+/// 2. 插件不存在或被拒绝时，回退到随二进制内置的平台后端
+///    （Windows：IP Helper 读路径 + 写路径；其它平台：占位实现）。
+///
+/// 回退是显式的：插件被拒绝的原因会写到 stderr，不静默吞掉。
 pub fn platform_default_backend() -> Box<dyn NetworkBackend> {
+    match crate::plugin::try_load() {
+        Ok(Some(loaded)) => {
+            eprintln!("wishroute: using platform plugin `{}`", loaded.name());
+            Box::new(loaded)
+        }
+        Ok(None) => builtin_backend(),
+        Err(reason) => {
+            eprintln!("wishroute: platform plugin rejected, falling back to builtin: {reason}");
+            builtin_backend()
+        }
+    }
+}
+
+/// 随二进制内置的平台后端。
+fn builtin_backend() -> Box<dyn NetworkBackend> {
     #[cfg(windows)]
     {
         Box::new(windows_backend::WindowsBackend::new())

@@ -13,6 +13,7 @@ thiserror = "1"
 toml = "0.8"
 fluent-bundle = "0.16"
 unic-langid = "0.9"
+libloading = "0.9"
 teksilo = { version = "=0.32.1", features = ["fonts-cjk-sc", "theme-fluent"] }
 
 [target.'cfg(windows)'.dependencies]

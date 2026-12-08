@@ -17,6 +17,7 @@ pub mod error;
 pub mod gui;
 pub mod i18n;
 pub mod model;
+pub mod plugin;
 
 pub use backend::{MockBackend, MockFault, NetworkBackend};
 pub use model::{
