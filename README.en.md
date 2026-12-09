@@ -132,55 +132,16 @@ Layering: `backend` platform contract and implementations → `model` rules and 
   - `windows-sys` - Windows API (Windows only)
   - `libc` - Linux / macOS
 
-## Repositories and Release Process
+## Repositories
 
-The project is hosted on both Gitee and GitHub, with identical content:
+The project is hosted on both platforms, with identical content:
 
-| Platform | URL | Role |
-|---|---|---|
-| Gitee | `https://gitee.com/blu10ph/WishRoute.git` | Primary repository; `fetch`/`pull` goes here (fast from China) |
-| GitHub | `https://github.com/blu10ph/WishRoute.git` | Actual build runner for the three platforms (macOS runners are GitHub-only) |
+| Platform | URL |
+|---|---|
+| Gitee | `https://gitee.com/blu10ph/WishRoute.git` |
+| GitHub | `https://github.com/blu10ph/WishRoute.git` |
 
-A regular `git push` pushes to **both platforms** (locally, `origin` fetches from Gitee and pushes to GitHub + Gitee):
-
-```bash
-git remote set-url --add --push origin ssh://git@ssh.github.com:443/blu10ph/WishRoute.git
-git remote set-url --add --push origin https://gitee.com/blu10ph/WishRoute.git
-```
-
-> GitHub is reached over SSH port 443 (`ssh.github.com:443`): plain HTTPS to `github.com` is unstable from this network, while SSH 443 is reliable.
-> It uses a dedicated ed25519 key `~/.ssh/wishroute_ed25519`, bound at repository level so the global SSH config stays untouched:
-> `git config core.sshCommand "ssh -i C:/Users/blu10ph/.ssh/wishroute_ed25519"`
-
-### Automated Build Pipelines
-
-Two workflows live in `.github/workflows/`:
-
-| Workflow | Trigger | Purpose |
-|---|---|---|
-| `ci.yml` | push to master (docs-only changes ignored) / PR | Build + test check across four targets |
-| `release.yml` | pushing a `v*` tag | Four-target release build → package → publish GitHub Release → sync to Gitee Releases |
-
-Build targets: `x86_64-unknown-linux-gnu`, `x86_64-pc-windows-msvc`, `aarch64-apple-darwin` (Apple Silicon), `x86_64-apple-darwin` (Intel, cross-compiled).
-Artifacts are named `wishroute-<version>-<target>.<tar.gz|zip>` (zip on Windows, tar.gz elsewhere).
-
-### Release Steps
-
-```bash
-# 1. Update the version in Cargo.toml
-# 2. Commit, push, and wait for CI to go green
-git add -A && git commit -m "release: v0.2.0" && git push
-
-# 3. Tag to trigger release.yml
-git tag -a v0.2.0 -m "v0.2.0" && git push origin v0.2.0
-```
-
-After tagging: four platforms build in parallel (~20-30 min) → packages → GitHub Release is created with the artifacts → a matching Gitee release is created and the same artifacts are uploaded.
-
-Gitee syncing requires a `GITEE_TOKEN` secret in the GitHub repository (Settings → Secrets and variables → Actions): a Gitee personal access token with the `projects` permission.
-
-> Secrets are snapshotted **when the run starts**: a token added while a run is already in progress only takes effect after re-running that run.
-> Manual fallback steps for the rare case where the GitHub runner hangs while calling the Gitee API are documented in [`docs/发布流程.md`](docs/发布流程.md).
+`git push` pushes to **both platforms** at once — no separate commands needed.
 
 ## Build Requirements
 
