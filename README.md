@@ -26,7 +26,9 @@ WishRoute 是一个用 Rust 编写的网络接口策略管理工具，支持查�
 cargo build --release
 ```
 
-构建产物：`target/release/wishroute`（Windows 为 `wishroute.exe`）。仓库 `release/` 目录下已附 v0.1.0 四平台预构建包（Windows / Linux / macOS Intel / macOS Apple Silicon）。
+构建产物：`target/release/wishroute`（Windows 为 `wishroute.exe`）。
+
+v0.1.0 已提供四平台预构建包（Windows / Linux / macOS Intel / macOS Apple Silicon），可在 [GitHub Releases](https://github.com/blu10ph/WishRoute/releases/tag/v0.1.0) 或 [Gitee 发行版](https://gitee.com/blu10ph/WishRoute/releases/tag/v0.1.0) 下载。
 
 ### 常用命令
 
@@ -129,6 +131,56 @@ lib.rs                # CoreService 核心服务
   - `teksilo` - 图形界面
   - `windows-sys` - Windows API（仅 Windows）
   - `libc` - Linux / macOS
+
+## 仓库地址与发布流程
+
+项目同时托管在 Gitee 与 GitHub，两端内容完全一致：
+
+| 平台 | 地址 | 说明 |
+|---|---|---|
+| Gitee | `https://gitee.com/blu10ph/WishRoute.git` | 主仓库，`fetch`/`pull` 走这里（国内访问快） |
+| GitHub | `https://github.com/blu10ph/WishRoute.git` | 三平台编译的实际跑道（macOS runner 仅 GitHub 提供） |
+
+日常 `git push` 会**同时推送到两个平台**（本地 `origin` 的 fetch 指向 Gitee，push 指向 GitHub + Gitee）：
+
+```bash
+git remote set-url --add --push origin ssh://git@ssh.github.com:443/blu10ph/WishRoute.git
+git remote set-url --add --push origin https://gitee.com/blu10ph/WishRoute.git
+```
+
+> GitHub 走 SSH 443 端口（`ssh.github.com:443`）：本机到 `github.com` 的 HTTPS 连接不稳定，而 SSH 443 稳定可达。
+> 使用专用 ed25519 密钥 `~/.ssh/wishroute_ed25519`，通过仓库级配置绑定，不影响全局 SSH 配置：
+> `git config core.sshCommand "ssh -i C:/Users/blu10ph/.ssh/wishroute_ed25519"`
+
+### 自动编译流水线
+
+`.github/workflows/` 下两条流水线：
+
+| 工作流 | 触发条件 | 作用 |
+|---|---|---|
+| `ci.yml` | push 到 master（忽略纯文档改动）/ PR | 四目标编译 + 测试检查 |
+| `release.yml` | 推送 `v*` 标签 | 四目标 release 编译 → 打包 → 发布 GitHub Release → 同步 Gitee 发行版 |
+
+编译目标：`x86_64-unknown-linux-gnu`、`x86_64-pc-windows-msvc`、`aarch64-apple-darwin`（Apple Silicon）、`x86_64-apple-darwin`（Intel，交叉编译）。
+产物命名 `wishroute-<版本>-<target>.<tar.gz|zip>`（Windows 用 zip，其余用 tar.gz）。
+
+### 发版步骤
+
+```bash
+# 1. 改 Cargo.toml 里的 version
+# 2. 提交推送，等 CI 全绿
+git add -A && git commit -m "release: v0.2.0" && git push
+
+# 3. 打标签，触发 release.yml
+git tag -a v0.2.0 -m "v0.2.0" && git push origin v0.2.0
+```
+
+打标签后自动完成：四平台并行编译（约 20~30 分钟）→ 打包 → 创建 GitHub Release 并附产物 → 创建 Gitee 发行版并上传同一批产物。
+
+Gitee 同步需要在 GitHub 仓库 Settings → Secrets and variables → Actions 中配置 `GITEE_TOKEN`（Gitee 私人令牌，勾选 `projects` 权限）。
+
+> 密钥是**流水线启动那一刻**的快照：流水线已在运行时才新增密钥，必须重跑该次流水线才生效。
+> GitHub runner 调 Gitee API 偶发连接僵死时的手动收尾步骤，见 [`docs/发布流程.md`](docs/发布流程.md)。
 
 ## 构建要求
 
