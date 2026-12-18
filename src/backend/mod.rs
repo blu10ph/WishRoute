@@ -11,6 +11,10 @@ pub mod windows_backend;
 #[cfg(windows)]
 pub mod windows_route;
 
+/// Wi‑Fi 网络名（SSID / 配置文件名）读取，供 Windows 只读自检使用。
+#[cfg(windows)]
+pub mod windows_wlan;
+
 #[cfg(target_os = "linux")]
 pub mod linux_backend;
 

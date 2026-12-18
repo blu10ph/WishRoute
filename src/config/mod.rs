@@ -36,12 +36,23 @@ pub struct AppConfig {
     pub default_interface: Option<String>,
     /// 界面语言（CLI `--lang` 与 GUI 语言选择器共享）。
     pub lang: Option<String>,
+    /// GUI 是否周期性自动刷新接口与规则（缺省开启）。
+    ///
+    /// 网络插拔 / Wi‑Fi 重连后路由与接口状态会变，手动刷新很容易读到
+    /// 过期数据；老配置没有这个字段时按开启处理。
+    #[serde(default)]
+    pub auto_refresh: Option<bool>,
     /// 持久化规则（启用/禁用状态随配置保存）。
     #[serde(default)]
     pub rules: Vec<PersistedRule>,
 }
 
 impl AppConfig {
+    /// 自动刷新是否启用（缺省 = 启用）。
+    pub fn auto_refresh_enabled(&self) -> bool {
+        self.auto_refresh.unwrap_or(true)
+    }
+
     /// 按 (target, interface) 查找持久化规则。
     pub fn find_rule(&self, target: &str, interface: &str) -> Option<&PersistedRule> {
         self.rules
@@ -139,6 +150,7 @@ mod tests {
         let config = AppConfig {
             default_interface: Some("wifi0".into()),
             lang: Some("zh-CN".into()),
+            auto_refresh: Some(false),
             rules: vec![PersistedRule {
                 target: "198.51.100.0/24".into(),
                 interface: "WLAN".into(),
@@ -155,6 +167,8 @@ mod tests {
         assert_eq!(loaded.rules[0].interface, "WLAN");
         assert_eq!(loaded.rules[0].metric, Some(50));
         assert!(loaded.rules[0].enabled);
+        assert_eq!(loaded.auto_refresh, Some(false));
+        assert!(!loaded.auto_refresh_enabled(), "显式关闭后不应再自动刷新");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -174,6 +188,8 @@ mod tests {
         assert_eq!(loaded.lang.as_deref(), Some("en-US"));
         assert!(loaded.rules.is_empty());
         assert!(loaded.default_interface.is_none());
+        // 旧配置文件没有 auto_refresh 字段时按“开启”处理。
+        assert!(loaded.auto_refresh_enabled());
         let _ = std::fs::remove_file(&path);
     }
 

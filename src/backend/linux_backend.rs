@@ -72,6 +72,12 @@ impl LinuxBackend {
                     addresses,
                     is_default,
                     is_up,
+                    // Linux 的链路状态由 rtnetlink 直接给出 up/down，无 dormant 概念；
+                    // 网络名 / 硬件描述当前只在 Windows 侧可得（wlanapi / IP Helper）。
+                    is_dormant: false,
+                    network_name: None,
+                    description: None,
+                    link_speed_mbps: None,
                     index,
                     gateway,
                 }

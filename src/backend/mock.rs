@@ -7,7 +7,7 @@ use crate::backend::contract::NetworkBackend;
 use crate::error::BackendError;
 use crate::model::{
     Capabilities, CompensationStatus, ExecutionReport, InterfaceId, InterfaceInfo, MutationPlan,
-    MutationStep, NetworkSnapshot, RuleId, StepResult, TargetType, TargetRule,
+    MutationStep, NetworkSnapshot, StepResult, TargetType, TargetRule,
 };
 
 /// 注入的故障模式。
@@ -88,6 +88,10 @@ impl MockBackend {
                 addresses: vec!["192.168.1.42/24".into()],
                 is_default: true,
                 is_up: true,
+                is_dormant: false,
+                network_name: Some("Cafe-Guest".into()),
+                description: Some("Mock Wi-Fi Adapter".into()),
+                link_speed_mbps: Some(866),
                 index: 1,
                 gateway: Some("192.168.1.1".into()),
             },
@@ -98,6 +102,10 @@ impl MockBackend {
                 addresses: vec!["10.0.0.5/24".into()],
                 is_default: false,
                 is_up: true,
+                is_dormant: false,
+                network_name: None,
+                description: Some("Mock Ethernet Controller".into()),
+                link_speed_mbps: Some(1000),
                 index: 2,
                 gateway: Some("10.0.0.1".into()),
             },
@@ -108,6 +116,10 @@ impl MockBackend {
                 addresses: vec!["127.0.0.1/8".into()],
                 is_default: false,
                 is_up: true,
+                is_dormant: false,
+                network_name: None,
+                description: None,
+                link_speed_mbps: None,
                 index: 3,
                 gateway: None,
             },

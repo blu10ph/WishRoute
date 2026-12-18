@@ -31,6 +31,73 @@ const LOCALES: [&str; 2] = ["zh-CN", "en-US"];
 /// “最近操作”历史最多保留的条数。
 const HISTORY_LIMIT: usize = 6;
 
+/// 自动刷新间隔（秒）。节流订阅只在窗口可见时唤醒事件循环。
+const AUTO_REFRESH_SECS: u64 = 5;
+
+/// 主窗口根部部件。
+pub struct AppWindow {
+    service: Arc<CoreService>,
+    interfaces_model: ListModel<InterfaceInfo>,
+    rules_model: ListModel<RuleRowData>,
+    history_model: ListModel<HistoryEntry>,
+    root: Option<WidgetId>,
+    /// 自动刷新的节流唤醒句柄（RAII：随窗口重建/销毁自动退订）。
+    tick_guard: Option<teksilo::core::FrameTickSubscription>,
+}
+
+impl AppWindow {
+    pub fn new(service: Arc<CoreService>) -> Self {
+        Self {
+            service,
+            interfaces_model: ListModel::from_vec(Vec::new()),
+            rules_model: ListModel::from_vec(Vec::new()),
+            history_model: ListModel::from_vec(Vec::new()),
+            root: None,
+            tick_guard: None,
+        }
+    }
+}
+
+/// `Widget` 要求 `Debug`；`CoreService` 未实现，这里只输出模型规模等摘要。
+impl std::fmt::Debug for AppWindow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AppWindow")
+            .field("interfaces", &self.interfaces_model.len())
+            .field("rules", &self.rules_model.len())
+            .field("history", &self.history_model.len())
+            .field("root", &self.root)
+            .field("auto_refresh_subscribed", &self.tick_guard.is_some())
+            .finish()
+    }
+}
+
+/// 接口排序：当前默认 → 可承接默认 → 其它已启用 → 已断开；同级按类型与名称。
+///
+/// Windows 返回的适配器顺序由路由度量决定，且修好枚举后会一并出现回环、
+/// 虚拟网卡等条目，界面必须有稳定可读的次序，否则用户找不到那块网卡。
+fn iface_sort_key(iface: &InterfaceInfo) -> (u8, u8, String) {
+    let group = if iface.is_default {
+        0
+    } else if iface.can_host_default() {
+        1
+    } else if iface.is_up || iface.is_dormant {
+        2
+    } else {
+        3
+    };
+    let kind_rank = match iface.kind.as_str() {
+        "ethernet" | "wifi" => 0,
+        "cellular" => 1,
+        "dialup" => 2,
+        "tunnel" => 3,
+        "virtual" => 4,
+        "other" => 5,
+        "loopback" => 6,
+        _ => 5,
+    };
+    (group, kind_rank, iface.name.clone())
+}
+
 /// 总览页“最近操作”的一行：语义色 + 文本。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct HistoryEntry {
@@ -86,39 +153,6 @@ pub fn launch() -> Result<(), String> {
     Ok(())
 }
 
-/// 主窗口根部部件。
-pub struct AppWindow {
-    service: Arc<CoreService>,
-    interfaces_model: ListModel<InterfaceInfo>,
-    rules_model: ListModel<RuleRowData>,
-    history_model: ListModel<HistoryEntry>,
-    root: Option<WidgetId>,
-}
-
-impl AppWindow {
-    pub fn new(service: Arc<CoreService>) -> Self {
-        Self {
-            service,
-            interfaces_model: ListModel::from_vec(Vec::new()),
-            rules_model: ListModel::from_vec(Vec::new()),
-            history_model: ListModel::from_vec(Vec::new()),
-            root: None,
-        }
-    }
-}
-
-/// `Widget` 要求 `Debug`；`CoreService` 未实现，这里只输出模型规模等摘要。
-impl std::fmt::Debug for AppWindow {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("AppWindow")
-            .field("interfaces", &self.interfaces_model.len())
-            .field("rules", &self.rules_model.len())
-            .field("history", &self.history_model.len())
-            .field("root", &self.root)
-            .finish()
-    }
-}
-
 /// 写状态栏并记入“最近操作”历史（总览页展示，新条目在最前）。
 fn note_status(
     history: &ListModel<HistoryEntry>,
@@ -150,12 +184,35 @@ fn refresh_state(
     rules_big: &Signal<String>,
     rules_detail: &Signal<String>,
     rule_iface: &Signal<Option<InterfaceInfo>>,
+    refresh_error: &Signal<String>,
     status: &Signal<String>,
     status_role: &Signal<TextRole>,
+    iface_cache: &std::cell::RefCell<Vec<InterfaceInfo>>,
+    rule_cache: &std::cell::RefCell<Vec<RuleRowData>>,
 ) {
     match service.inspect() {
         Ok(snapshot) => {
-            interfaces_model.replace_all(snapshot.interfaces.clone());
+            refresh_error.set(String::new());
+            // 排序后写入；内容与上次完全一致时不动模型，避免每 5 秒
+            // 触发一次全表重建（Replace 会重置 Repeater 的每一行）。
+            // 驱动过滤器绑定（NDIS lightweight filter）不是可操作网卡，
+            // 默认收起，只在计数里说明，避免 40+ 条噪声盖掉真正的网卡。
+            let hidden_bindings = snapshot
+                .interfaces
+                .iter()
+                .filter(|i| i.is_filter_binding())
+                .count();
+            let mut interfaces: Vec<InterfaceInfo> = snapshot
+                .interfaces
+                .iter()
+                .filter(|i| !i.is_filter_binding())
+                .cloned()
+                .collect();
+            interfaces.sort_by_key(iface_sort_key);
+            if iface_cache.borrow().as_slice() != interfaces.as_slice() {
+                *iface_cache.borrow_mut() = interfaces.clone();
+                interfaces_model.replace_all(interfaces.clone());
+            }
 
             // 规则区数据源 = 持久化配置（用户意图）∪ 系统实际路由（NetMgmt），
             // 以确定性 rule_id 对齐：配置决定开关状态，系统决定“生效中”徽章。
@@ -191,7 +248,10 @@ fn refresh_state(
                     });
                 }
             }
-            rules_model.replace_all(rows.clone());
+            if rule_cache.borrow().as_slice() != rows.as_slice() {
+                *rule_cache.borrow_mut() = rows.clone();
+                rules_model.replace_all(rows.clone());
+            }
 
             // ---- 总览页：默认出口卡片 ----
             let default_info = snapshot
@@ -201,8 +261,22 @@ fn refresh_state(
             match default_info {
                 Some(info) => {
                     default_name.set(info.name.clone());
-                    let addr = info.addresses.first().cloned().unwrap_or_default();
-                    default_detail.set(format!("{} · {}", info.kind, addr));
+                    let addr = info
+                        .addresses
+                        .iter()
+                        .find(|a| !a.contains(':'))
+                        .cloned()
+                        .or_else(|| info.addresses.first().cloned())
+                        .unwrap_or_default();
+                    let network = info
+                        .network_name
+                        .as_ref()
+                        .map(|n| format!("{n} · "))
+                        .unwrap_or_default();
+                    default_detail.set(format!(
+                        "{network}{} · {addr}",
+                        views::kind_label(&info.kind)
+                    ));
                 }
                 None => {
                     default_name.set(tr!(gui_overview_none()).resolve_now());
@@ -221,11 +295,17 @@ fn refresh_state(
                 ))
                 .resolve_now(),
             );
-            interfaces_count.set(
-                tr!(gui_iface_count(count = snapshot.interfaces.len().to_string())).resolve_now(),
-            );
+            interfaces_count.set(if hidden_bindings > 0 {
+                tr!(gui_iface_count_hidden(
+                    count = interfaces.len().to_string(),
+                    hidden = hidden_bindings.to_string()
+                ))
+                .resolve_now()
+            } else {
+                tr!(gui_iface_count(count = interfaces.len().to_string())).resolve_now()
+            });
 
-            interfaces_hint.set(if snapshot.interfaces.is_empty() {
+            interfaces_hint.set(if interfaces.is_empty() {
                 tr!(cmd_list_empty()).resolve_now()
             } else {
                 String::new()
@@ -236,20 +316,34 @@ fn refresh_state(
                 String::new()
             });
 
-            // 添加规则对话框：默认选中第一个已启用接口。
-            if rule_iface.get().is_none() {
-                if let Some(first_up) = snapshot.interfaces.iter().find(|i| i.is_up) {
-                    rule_iface.set(Some(first_up.clone()));
-                }
+            // 添加规则对话框：优先选中“能承接默认出口”的接口；
+            // 之前选中的接口若已消失（拔线 / 网卡禁用），必须清掉，
+            // 否则对话框会拿着一个不存在于列表里的选项。
+            let stale = rule_iface
+                .get()
+                .filter(|picked| !interfaces.iter().any(|i| i.index == picked.index));
+            if stale.is_some() || rule_iface.get().is_none() {
+                let preferred = interfaces
+                    .iter()
+                    .find(|i| i.can_host_default() && !i.is_default)
+                    .or_else(|| interfaces.iter().find(|i| i.can_host_default()))
+                    .or_else(|| interfaces.iter().find(|i| i.is_up));
+                rule_iface.set(preferred.cloned());
             }
         }
-        Err(err) => note_status(
-            history_model,
-            status,
-            status_role,
-            error_text(&err),
-            TextRole::Error,
-        ),
+        Err(err) => {
+            // 列表保留上次内容，但必须说清“这是旧的、这次没读到”。
+            refresh_error.set(
+                tr!(gui_iface_refresh_failed(detail = error_text(&err))).resolve_now(),
+            );
+            note_status(
+                history_model,
+                status,
+                status_role,
+                error_text(&err),
+                TextRole::Error,
+            );
+        }
     }
 }
 
@@ -268,6 +362,12 @@ impl Widget for AppWindow {
         let target_input: Signal<String> = ctx.signal(String::new());
         let metric_input: Signal<String> = ctx.signal(String::new());
         let rule_iface: Signal<Option<InterfaceInfo>> = ctx.signal(None);
+        let refresh_error: Signal<String> = ctx.signal(String::new());
+        let auto_refresh: Signal<bool> = ctx.signal(
+            crate::config::load_config()
+                .unwrap_or_default()
+                .auto_refresh_enabled(),
+        );
         let lang_selected: Signal<Option<String>> = ctx.signal(
             // 初始值 = 当前激活 locale，语言框与界面语言保持一致。
             teksilo::i18n::current_locale().map(|s| s.get().to_string()),
@@ -293,8 +393,14 @@ impl Widget for AppWindow {
             let rules_big = rules_big.clone();
             let rules_detail = rules_detail.clone();
             let rule_iface = rule_iface.clone();
+            let refresh_error = refresh_error.clone();
             let status = status_text.clone();
             let status_role = status_role.clone();
+            // 内容缓存：仅当快照真的变化时才 replace_all，节流刷新不重画没变的行。
+            let iface_cache: Rc<std::cell::RefCell<Vec<InterfaceInfo>>> =
+                Rc::new(std::cell::RefCell::new(Vec::new()));
+            let rule_cache: Rc<std::cell::RefCell<Vec<RuleRowData>>> =
+                Rc::new(std::cell::RefCell::new(Vec::new()));
             Rc::new(move || {
                 refresh_state(
                     &service,
@@ -309,11 +415,37 @@ impl Widget for AppWindow {
                     &rules_big,
                     &rules_detail,
                     &rule_iface,
+                    &refresh_error,
                     &status,
                     &status_role,
+                    &iface_cache,
+                    &rule_cache,
                 );
             }) as Rc<dyn Fn()>
         };
+
+        // 自动刷新：5 秒节流的唤醒订阅（只在窗口可见时驱动），
+        // 让“插网线 / 连 Wi‑Fi 之后界面停在旧数据”不再需要用户连点刷新。
+        let tick_handle = ctx.subscribe_frame_tick_throttled(std::time::Duration::from_secs(
+            AUTO_REFRESH_SECS,
+        ));
+        let elapsed: Rc<std::cell::Cell<f32>> = Rc::new(std::cell::Cell::new(0.0));
+        let tick_auto = auto_refresh.clone();
+        let tick_refresh = Rc::clone(&refresh);
+        let frame_tick = ctx.frame_tick();
+        ctx.effect(&frame_tick, move |delta: &f32| {
+            if !tick_auto.get() {
+                return;
+            }
+            let next = elapsed.get() + *delta;
+            if next >= AUTO_REFRESH_SECS as f32 {
+                elapsed.set(0.0);
+                tick_refresh();
+            } else {
+                elapsed.set(next);
+            }
+        });
+        self.tick_guard = Some(tick_handle);
 
         let shared = SharedUi {
             service: Arc::clone(&self.service),
@@ -325,6 +457,8 @@ impl Widget for AppWindow {
             status: status_text,
             status_role,
             interfaces_hint,
+            refresh_error,
+            auto_refresh,
             rules_hint,
             interfaces_count,
             rules_big,

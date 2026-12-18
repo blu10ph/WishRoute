@@ -71,6 +71,39 @@ fn apply_persisted_rule_state(
     Ok(report)
 }
 
+/// 重新下发“配置里已启用、系统路由表中缺失”的规则。
+///
+/// Windows / macOS 上手工添加的路由只存在于活动路由表，接口断开重连或
+/// 系统重启后会被清掉，而持久化配置仍记录着用户意图；这里按确定性
+/// rule_id 对齐，只补缺失的条目。返回 None 表示无需改动。
+fn apply_missing_rules(
+    service: &CoreService,
+) -> Result<Option<(MutationPlan, ExecutionReport)>, BackendError> {
+    let config = load_config().map_err(config_error)?;
+    let snapshot = service.inspect()?;
+    let mut steps: Vec<crate::model::MutationStep> = Vec::new();
+    for rule in config.rules.iter().filter(|r| r.enabled) {
+        let Ok(target) = Target::parse(&rule.target) else {
+            continue;
+        };
+        let id = target.rule_id().to_string();
+        if snapshot.rules.iter().any(|r| r.rule_id.to_string() == id) {
+            continue;
+        }
+        steps.push(crate::model::MutationStep::AddTargetRoute {
+            target,
+            interface: InterfaceId::new(rule.interface.clone()),
+            metric: rule.metric,
+        });
+    }
+    if steps.is_empty() {
+        return Ok(None);
+    }
+    let plan = MutationPlan::new(steps);
+    let report = crate::elevation::run_with_broker(service, &plan)?;
+    Ok(Some((plan, report)))
+}
+
 /// 跨平台网络接口策略管理器
 #[derive(Parser, Debug)]
 #[command(name = "wishroute", about = "Network interface policy manager", version)]
@@ -137,6 +170,10 @@ pub enum Commands {
         target: String,
     },
 
+    /// 重新下发所有“配置里已启用、系统路由表中缺失”的规则
+    /// （接口重连 / 重启后活动路由会被系统清掉，用这条修复）
+    RuleApply,
+
     /// 列出持久化规则及其在系统中的状态
     RuleList,
 
@@ -161,7 +198,7 @@ pub fn run(cli: &Cli, service: &CoreService) -> Result<i32, BackendError> {
     match &cli.command {
         Commands::List => {
             let snapshot = service.inspect()?;
-            print_interfaces(&snapshot);
+            print_interfaces(&snapshot, cli.verbose);
             Ok(0)
         }
 
@@ -182,7 +219,7 @@ pub fn run(cli: &Cli, service: &CoreService) -> Result<i32, BackendError> {
                         .map(|i| i.to_string())
                         .unwrap_or_else(|| tr("cmd-status-default-none"))
                 );
-                print_interfaces(&snapshot);
+                print_interfaces(&snapshot, cli.verbose);
                 println!("{}", tr("cmd-status-rules"));
                 if snapshot.rules.is_empty() {
                     println!("  {}", tr("cmd-status-no-rules"));
@@ -326,6 +363,23 @@ pub fn run(cli: &Cli, service: &CoreService) -> Result<i32, BackendError> {
             Ok(report.exit_code())
         }
 
+        Commands::RuleApply => match apply_missing_rules(service)? {
+            None => {
+                println!("{}", tr("cmd-rule-apply-none"));
+                Ok(0)
+            }
+            Some((plan, report)) => {
+                print_report(&plan, &report);
+                if report.is_success() {
+                    println!(
+                        "{}",
+                        tr_args("cmd-rule-apply-applied", &[("count", &plan.steps.len().to_string())])
+                    );
+                }
+                Ok(report.exit_code())
+            }
+        },
+
         Commands::RuleList => {
             let config = load_config().map_err(config_error)?;
             let snapshot = service.inspect()?;
@@ -390,16 +444,24 @@ pub fn run(cli: &Cli, service: &CoreService) -> Result<i32, BackendError> {
     }
 }
 
-/// 打印接口列表。
-fn print_interfaces(snapshot: &crate::model::NetworkSnapshot) {
+/// 打印接口列表。`show_all` 为 false 时收起驱动过滤器绑定。
+fn print_interfaces(snapshot: &crate::model::NetworkSnapshot, show_all: bool) {
     println!("{}", tr("cmd-list-header"));
-    if snapshot.interfaces.is_empty() {
+    let visible: Vec<&crate::model::InterfaceInfo> = snapshot
+        .interfaces
+        .iter()
+        .filter(|i| show_all || !i.is_filter_binding())
+        .collect();
+    if visible.is_empty() {
         println!("  {}", tr("cmd-list-empty"));
         return;
     }
-    for i in &snapshot.interfaces {
+    let hidden = snapshot.interfaces.len() - visible.len();
+    for i in visible {
         let state = if i.is_up {
             tr("cmd-list-up")
+        } else if i.is_dormant {
+            tr("gui-iface-dormant")
         } else {
             tr("cmd-list-down")
         };
@@ -408,13 +470,37 @@ fn print_interfaces(snapshot: &crate::model::NetworkSnapshot) {
         } else {
             String::new()
         };
+        // 网络名 / 网关 / ifIndex 是区分网卡的关键信息，之前只在结构体里
+        // 存着没输出，导致命令行与界面都分不清哪块是有线、哪块是 Wi-Fi。
+        let mut tail: Vec<String> = Vec::new();
+        if let Some(network) = &i.network_name {
+            tail.push(format!("{} {network}", tr("gui-iface-network")));
+        }
+        match &i.gateway {
+            Some(gw) => tail.push(format!("{} {gw}", tr("gui-iface-gateway"))),
+            None => tail.push(tr("gui-iface-blocked-no-gateway")),
+        }
+        if let Some(speed) = i.link_speed_mbps {
+            tail.push(format!("{speed} Mbps"));
+        }
+        let addrs: Vec<&String> = i.addresses.iter().filter(|a| !a.contains(':')).collect();
+        if !addrs.is_empty() {
+            tail.push(addrs.iter().map(|a| a.as_str()).collect::<Vec<_>>().join(", "));
+        }
         println!(
-            "  {:<24} {:<10} {:<8} {}{}",
+            "  {:<22} {:<10} #{:<4} {:<10} {}{}",
             i.name,
-            i.kind,
+            tr(&format!("gui-iface-kind-{}", i.kind)),
+            i.index,
             state,
-            i.addresses.join(", "),
+            tail.join("  ·  "),
             default
+        );
+    }
+    if hidden > 0 {
+        println!(
+            "  {}",
+            tr_args("cmd-list-hidden-bindings", &[("count", &hidden.to_string())])
         );
     }
 }
@@ -463,6 +549,17 @@ struct InterfaceOut {
     addresses: Vec<String>,
     is_default: bool,
     is_up: bool,
+    /// 链路正在就绪（已连接但仍在认证 / DHCP）。
+    is_dormant: bool,
+    /// 平台原生索引（Windows 的 ifIndex）：友好名重复时用它定位。
+    index: u32,
+    gateway: Option<String>,
+    /// Wi-Fi 的网络名（SSID / 配置文件名）。
+    network_name: Option<String>,
+    description: Option<String>,
+    link_speed_mbps: Option<u64>,
+    /// 能否承接默认出口（GUI 按钮可点性与后端前置条件共用同一判定）。
+    can_host_default: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -490,6 +587,13 @@ impl StatusOutput {
                     addresses: i.addresses.clone(),
                     is_default: i.is_default,
                     is_up: i.is_up,
+                    is_dormant: i.is_dormant,
+                    index: i.index,
+                    gateway: i.gateway.clone(),
+                    network_name: i.network_name.clone(),
+                    description: i.description.clone(),
+                    link_speed_mbps: i.link_speed_mbps,
+                    can_host_default: i.can_host_default(),
                 })
                 .collect(),
             rules: snapshot
@@ -536,6 +640,10 @@ mod tests {
             addresses: vec!["10.0.0.1/24".into()],
             is_default: false,
             is_up: true,
+            is_dormant: false,
+            network_name: None,
+            description: None,
+            link_speed_mbps: None,
             index: 1,
             gateway: Some("10.0.0.1".into()),
         }

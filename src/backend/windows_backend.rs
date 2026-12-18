@@ -1,22 +1,33 @@
-//! Windows 后端：IP Helper 读路径 + IPv4 路由表写路径（需管理员权限）。
+//! Windows 后端：IP Helper 读路径 + IPv4 路由 / 接口跃点数写路径（需管理员权限）。
 //!
 //! 写语义（设计文档 §3.2/3.3/§8）：
 //! - 低权限进程调用 `execute` 时返回 `PermissionDenied`，由入口层
 //!   （CLI / GUI）的提权 Broker 拉起 elevated helper 重放同一计划。
-//! - 每个写步骤立即读回验证；未收敛报告 NonConvergent 并中断。
-//! - 执行前快照路由表；中途失败按反向顺序补偿已成功步骤，
-//!   结果如实写进 `ExecutionReport::compensation`。
+//! - 每个写步骤立即读回验证；未收敛报告失败并中断。
+//! - 执行前快照涉事接口的跃点数与已创建的路由；中途失败按反向顺序
+//!   补偿已成功步骤，结果如实写进 `ExecutionReport::compensation`。
+//! - 默认出口切换通过**接口 IPv4 跃点数**实现（见 `windows_route` 模块注释）：
+//!   只改 `0.0.0.0/0` 行在 Windows 上既不合法也不稳定，因为选路比较的是
+//!   `接口跃点数 + 路由偏移`，且自动跃点数会在链路变化时重新发布默认路由。
 //! - `can_use_policy_rule` 保持 false：Windows 没有策略规则表，
 //!   目标绑定通过显式静态路由实现。
+
+use std::net::Ipv4Addr;
+use std::time::Duration;
+
+use windows_sys::Win32::NetworkManagement::IpHelper::MIB_IPFORWARD_ROW2;
 
 use crate::backend::contract::NetworkBackend;
 use crate::backend::{self_inspect, windows_route as wr};
 use crate::error::BackendError;
 use crate::model::{
-    Capabilities, CompensationStatus, ExecutionReport, InterfaceId, MutationPlan, MutationStep,
-    StepResult, Target, TargetType, TargetRule,
+    Capabilities, CompensationStatus, ExecutionReport, InterfaceId, InterfaceInfo, MutationPlan,
+    MutationStep, NetworkSnapshot, StepResult, Target, TargetType, TargetRule,
 };
-use windows_sys::Win32::NetworkManagement::IpHelper::MIB_IPFORWARD_ROW2;
+
+/// 默认出口收敛验证的重试次数与间隔（Windows 重算路由需要极短时间）。
+const VERIFY_TRIES: usize = 3;
+const VERIFY_DELAY_MS: u64 = 200;
 
 /// Windows 平台后端。
 #[derive(Debug, Default)]
@@ -28,7 +39,10 @@ impl WindowsBackend {
     }
 
     /// 当前快照（接口 + 管理的目标路由）。
-    fn snapshot(&self) -> Result<crate::model::NetworkSnapshot, BackendError> {
+    ///
+    /// 默认出口以**路由表的有效跃点数**为准覆盖只读自检的接口跃点数回退推断，
+    /// 保证“界面显示 / 按钮可用性 / 写路径验证”三处使用同一口径。
+    fn snapshot(&self) -> Result<NetworkSnapshot, BackendError> {
         let mut snapshot = self_inspect::inspect_windows()?;
         let table = wr::get_forward_table()?;
         snapshot.rules = table
@@ -48,23 +62,88 @@ impl WindowsBackend {
                 wr::rule_from_row(r, &name)
             })
             .collect::<Vec<TargetRule>>();
+
+        let default_indices: Vec<u32> = table
+            .iter()
+            .filter(|r| wr::is_default_row(r))
+            .map(|r| r.InterfaceIndex)
+            .collect();
+        if !default_indices.is_empty() {
+            let metrics = wr::interface_metrics(&default_indices);
+            if let Some(best) = wr::best_default_row(&table, &metrics) {
+                let index = table[best].InterfaceIndex;
+                // 按 ifIndex 打标（而非名字），友好名重复时不会误标多行。
+                for iface in snapshot.interfaces.iter_mut() {
+                    iface.is_default = iface.index == index;
+                }
+                if let Some(name) = snapshot
+                    .interfaces
+                    .iter()
+                    .find(|i| i.index == index)
+                    .map(|i| i.name.clone())
+                {
+                    snapshot.default_interface = Some(InterfaceId::new(name));
+                }
+            }
+        }
         Ok(snapshot)
     }
 
     /// 按接口名取（ifIndex, 网关）。
-    fn resolve_interface(&self, name: &str) -> Result<(u32, Option<std::net::Ipv4Addr>), BackendError> {
+    fn resolve_interface(&self, name: &str) -> Result<(u32, Option<Ipv4Addr>), BackendError> {
         let snapshot = self_inspect::inspect_windows()?;
-        let info = snapshot
-            .interfaces
-            .iter()
-            .find(|i| i.name == name || i.id.as_str() == name)
+        let info = pick_interface(&snapshot.interfaces, name)
             .ok_or_else(|| BackendError::InterfaceNotFound(name.to_string()))?;
         let gateway = info
             .gateway
             .as_deref()
-            .and_then(|g| g.parse::<std::net::Ipv4Addr>().ok());
+            .and_then(|g| g.parse::<Ipv4Addr>().ok());
         Ok((info.index, gateway))
     }
+
+    /// 验证有效跃点数最优的默认路由是否指向 `if_index`。
+    fn verify_default_points_to(&self, if_index: u32) -> Result<(), String> {
+        let table = wr::get_forward_table().map_err(|err| err.to_string())?;
+        let indices: Vec<u32> = table
+            .iter()
+            .filter(|r| wr::is_default_row(r))
+            .map(|r| r.InterfaceIndex)
+            .collect();
+        let metrics = wr::interface_metrics(&indices);
+        let Some(best) = wr::best_default_row(&table, &metrics) else {
+            return Err("变更后系统里没有任何 IPv4 默认路由".into());
+        };
+        let row = table[best];
+        if row.InterfaceIndex == if_index {
+            return Ok(());
+        }
+        let effective = wr::effective_metric(
+            *metrics.get(&row.InterfaceIndex).unwrap_or(&0),
+            row.Metric,
+        );
+        Err(format!(
+            "默认出口未收敛：有效跃点数最优的默认路由仍在 ifIndex {}（{effective}），期望 ifIndex {if_index}",
+            row.InterfaceIndex
+        ))
+    }
+}
+
+/// 按名字（或 id）在快照里挑接口。
+///
+/// Windows 的友好名可能重复（板载与扩展坞都叫“以太网”），此时优先取
+/// “能承接默认出口”的那个，再保留先出现者，避免把操作打到另一块网卡上。
+fn pick_interface<'a>(interfaces: &'a [InterfaceInfo], name: &str) -> Option<&'a InterfaceInfo> {
+    let mut matches = interfaces
+        .iter()
+        .filter(|i| i.name == name || i.id.as_str() == name);
+    let first = matches.next()?;
+    Some(matches.fold(first, |best, cand| {
+        if cand.can_host_default() && !best.can_host_default() {
+            cand
+        } else {
+            best
+        }
+    }))
 }
 
 /// 单步执行结果：成功携带逆操作，失败区分“未变更”与“已发出需补偿”。
@@ -80,8 +159,11 @@ enum Undo {
     Add(MIB_IPFORWARD_ROW2),
     /// 恢复删除：重建这些路由。
     Remove(Vec<MIB_IPFORWARD_ROW2>),
-    /// 恢复默认路由：Set 回原条目。
-    Default(MIB_IPFORWARD_ROW2),
+    /// 恢复默认出口：删掉补写的默认路由，并把涉事接口跃点数还原。
+    DefaultSwitch {
+        created: Option<MIB_IPFORWARD_ROW2>,
+        metrics: Vec<wr::InterfaceMetric>,
+    },
 }
 
 impl NetworkBackend for WindowsBackend {
@@ -92,11 +174,11 @@ impl NetworkBackend for WindowsBackend {
             // Windows 没有 Linux `ip rule` 的对等物，如实声明。
             can_use_policy_rule: false,
             supported_target_types: vec![TargetType::Ip, TargetType::Cidr],
-            platform: "windows (IP Helper; IPv4 routes; UAC elevation)".into(),
+            platform: "windows (IP Helper; IPv4 routes + interface metric; UAC elevation)".into(),
         }
     }
 
-    fn inspect(&self) -> Result<crate::model::NetworkSnapshot, BackendError> {
+    fn inspect(&self) -> Result<NetworkSnapshot, BackendError> {
         self.snapshot()
     }
 
@@ -106,10 +188,6 @@ impl NetworkBackend for WindowsBackend {
         if !crate::elevation::is_elevated() {
             return Err(BackendError::PermissionDenied);
         }
-
-        // 执行前快照：最优 IPv4 默认路由行（用于 SetDefault 补偿）。
-        let table = wr::get_forward_table()?;
-        let prev_default = wr::best_default_row(&table).map(|i| table[i]);
 
         let mut results = Vec::new();
         let mut undos: Vec<(usize, Undo)> = Vec::new();
@@ -136,7 +214,7 @@ impl NetworkBackend for WindowsBackend {
                 break;
             }
 
-            match self.apply_step(step, &prev_default) {
+            match self.apply_step(step) {
                 StepOutcome::Applied(undo) => {
                     results.push(StepResult::Applied);
                     undos.push((idx, undo));
@@ -178,11 +256,9 @@ impl NetworkBackend for WindowsBackend {
 }
 
 impl WindowsBackend {
-    fn apply_step(&self, step: &MutationStep, prev_default: &Option<MIB_IPFORWARD_ROW2>) -> StepOutcome {
+    fn apply_step(&self, step: &MutationStep) -> StepOutcome {
         match step {
-            MutationStep::SetDefaultInterface { interface } => {
-                self.apply_set_default(interface, prev_default)
-            }
+            MutationStep::SetDefaultInterface { interface } => self.apply_set_default(interface),
             MutationStep::AddTargetRoute {
                 target,
                 interface,
@@ -215,68 +291,138 @@ impl WindowsBackend {
         }
     }
 
-    /// 切换默认出口：把当前最优 0.0.0.0/0 条目改指目标接口，读回验证。
-    fn apply_set_default(
-        &self,
-        interface: &InterfaceId,
-        prev_default: &Option<MIB_IPFORWARD_ROW2>,
-    ) -> StepOutcome {
-        let Some(prev) = prev_default else {
-            return StepOutcome::FailedNoChange(
-                "no existing IPv4 default route to re-point".into(),
-            );
+    /// 切换默认出口：把目标接口的 IPv4 跃点数压到其它默认出口接口之下
+    /// （必要时补写一条默认路由），再按有效跃点数读回验证。
+    fn apply_set_default(&self, interface: &InterfaceId) -> StepOutcome {
+        // 1) 解析接口：需要 ifIndex、链路状态与 IPv4 网关。
+        let snapshot = match self_inspect::inspect_windows() {
+            Ok(snapshot) => snapshot,
+            Err(err) => return StepOutcome::FailedNoChange(err.to_string()),
         };
-        let (if_index, gateway) = match self.resolve_interface(interface.as_str()) {
-            Ok(v) => v,
-            Err(reason) => return StepOutcome::FailedNoChange(reason.to_string()),
-        };
-        let Some(gw) = gateway else {
+        let Some(info) = pick_interface(&snapshot.interfaces, interface.as_str()) else {
             return StepOutcome::FailedNoChange(format!(
-                "interface {interface} has no IPv4 gateway; cannot host the default route"
+                "接口 {interface} 不在当前列表里（可能刚断开或尚未完成配置，请刷新后重试）"
+            ));
+        };
+        let index = info.index;
+        if !info.can_host_default() {
+            let state = if info.is_dormant { "链路正在就绪" } else { "链路未就绪" };
+            return StepOutcome::FailedNoChange(format!(
+                "接口 {}（ifIndex {index}）{state}、IPv4 网关为 {}，无法承接默认出口",
+                info.name,
+                info.gateway.clone().unwrap_or_else(|| "空".into())
+            ));
+        }
+        let Some(gw) = info
+            .gateway
+            .as_deref()
+            .and_then(|g| g.parse::<Ipv4Addr>().ok())
+        else {
+            return StepOutcome::FailedNoChange(format!(
+                "接口 {} 的网关不是 IPv4 地址，本阶段只支持 IPv4 默认出口",
+                info.name
             ));
         };
 
-        let mut new_row = *prev;
-        new_row.InterfaceIndex = if_index;
-        new_row.NextHop = wr::ipv4_sockaddr(gw);
-
-        if let Err(reason) = wr::set_route(&new_row) {
-            return StepOutcome::FailedNoChange(reason.to_string());
-        }
-
-        // 读回验证：全局最优默认路由必须属于目标接口。
-        let verify = self.verify_default_points_to(if_index);
-        if let Some(reason) = verify {
-            // 二次尝试：把本行 metric 压到比原来更低。
-            let mut aggressive = new_row;
-            aggressive.Metric = aggressive.Metric.saturating_sub(1);
-            if wr::set_route(&aggressive).is_ok()
-                && self.verify_default_points_to(if_index).is_none()
-            {
-                return StepOutcome::Applied(Undo::Default(*prev));
-            }
-            return StepOutcome::FailedWithUndo(reason, Undo::Default(*prev));
-        }
-        StepOutcome::Applied(Undo::Default(*prev))
-    }
-
-    /// 验证全局最优默认路由指向 if_index；不满足时返回原因。
-    fn verify_default_points_to(&self, if_index: u32) -> Option<String> {
+        // 2) 涉事接口 = 当前所有持有默认路由的接口 + 目标接口。
         let table = match wr::get_forward_table() {
             Ok(table) => table,
-            Err(reason) => return Some(reason.to_string()),
+            Err(err) => return StepOutcome::FailedNoChange(err.to_string()),
         };
-        let best = match wr::best_default_row(&table) {
-            Some(best) => best,
-            None => return Some("no IPv4 default route present after the change".into()),
+        let mut involved: Vec<u32> = table
+            .iter()
+            .filter(|r| wr::is_default_row(r))
+            .map(|r| r.InterfaceIndex)
+            .collect();
+        involved.push(index);
+        involved.sort_unstable();
+        involved.dedup();
+        let mut current: Vec<(u32, u32)> = Vec::new();
+        for if_index in &involved {
+            match wr::get_interface_metric(*if_index) {
+                Ok(metric) => current.push((metric.index, metric.metric)),
+                Err(err) => return StepOutcome::FailedNoChange(err.to_string()),
+            }
+        }
+
+        // 3) 写入跃点数（记录改前快照，任何一步失败都由补偿还原）。
+        let mut saved: Vec<wr::InterfaceMetric> = Vec::new();
+        for (if_index, metric) in wr::metric_plan(&current, index) {
+            match wr::pin_interface_metric(if_index, metric) {
+                Ok(before) => saved.push(before),
+                Err(err) => {
+                    return StepOutcome::FailedWithUndo(
+                        format!("设置接口跃点数失败（ifIndex {if_index} -> {metric}）：{err}"),
+                        Undo::DefaultSwitch {
+                            created: None,
+                            metrics: saved,
+                        },
+                    );
+                }
+            }
+        }
+
+        // 4) 目标接口若仍没有 0.0.0.0/0 行（例如静态配置禁用了自动默认路由），
+        //    补写一条经其网关的管理路由。
+        let mut created: Option<MIB_IPFORWARD_ROW2> = None;
+        let after = match wr::get_forward_table() {
+            Ok(after) => after,
+            Err(err) => {
+                return StepOutcome::FailedWithUndo(
+                    err.to_string(),
+                    Undo::DefaultSwitch {
+                        created: None,
+                        metrics: saved,
+                    },
+                );
+            }
         };
-        let actual = table[best].InterfaceIndex;
-        if actual == if_index {
-            None
-        } else {
-            Some(format!(
-                "default route did not converge: best default still on ifIndex {actual}, expected {if_index}"
-            ))
+        if !after
+            .iter()
+            .any(|r| wr::is_default_row(r) && r.InterfaceIndex == index)
+        {
+            let net = ipnet::IpNet::new(std::net::IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0)
+                .expect("0.0.0.0/0 is a valid network");
+            match wr::build_route_row(&net, index, Some(gw), 0)
+                .map_err(|err| err.to_string())
+                .and_then(|row| wr::create_route(&row).map(|_| row).map_err(|err| err.to_string()))
+            {
+                Ok(row) => created = Some(row),
+                Err(err) => {
+                    return StepOutcome::FailedWithUndo(
+                        format!("为 ifIndex {index} 补写默认路由失败：{err}"),
+                        Undo::DefaultSwitch {
+                            created: None,
+                            metrics: saved,
+                        },
+                    );
+                }
+            }
+        }
+
+        // 5) 读回验证：有效跃点数最优的默认路由必须落在目标接口上。
+        let mut reason: Option<String> = None;
+        for attempt in 0..VERIFY_TRIES {
+            match self.verify_default_points_to(index) {
+                Ok(()) => {
+                    reason = None;
+                    break;
+                }
+                Err(text) => {
+                    reason = Some(text);
+                    if attempt + 1 < VERIFY_TRIES {
+                        std::thread::sleep(Duration::from_millis(VERIFY_DELAY_MS));
+                    }
+                }
+            }
+        }
+        let undo = Undo::DefaultSwitch {
+            created,
+            metrics: saved,
+        };
+        match reason {
+            None => StepOutcome::Applied(undo),
+            Some(text) => StepOutcome::FailedWithUndo(text, undo),
         }
     }
 
@@ -394,12 +540,26 @@ impl WindowsBackend {
 fn undo_all(undos: &[(usize, Undo)]) -> Result<(), String> {
     let mut errors = Vec::new();
     for (_, undo) in undos.iter().rev() {
-        let outcome = match undo {
+        let outcome: Result<(), String> = match undo {
             Undo::Add(row) => wr::delete_route(row).map_err(|e| e.to_string()),
             Undo::Remove(rows) => rows
                 .iter()
                 .try_for_each(|r| wr::create_route(r).map_err(|e| e.to_string())),
-            Undo::Default(row) => wr::set_route(row).map_err(|e| e.to_string()),
+            Undo::DefaultSwitch { created, metrics } => {
+                if let Some(row) = created {
+                    if let Err(err) = wr::delete_route(row) {
+                        errors.push(err.to_string());
+                    }
+                }
+                metrics
+                    .iter()
+                    .rev()
+                    .try_for_each(|saved| wr::restore_interface_metric(saved).map_err(|e| e.to_string()))
+                    .map_err(|e| {
+                        errors.push(e.clone());
+                        e
+                    })
+            }
         };
         if let Err(reason) = outcome {
             errors.push(reason);
@@ -412,5 +572,53 @@ fn undo_all(undos: &[(usize, Undo)]) -> Result<(), String> {
             "compensation failed on some steps: {}",
             errors.join("; ")
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn iface(name: &str, index: u32, up: bool, gateway: Option<&str>) -> InterfaceInfo {
+        InterfaceInfo {
+            id: InterfaceId::new(name),
+            name: name.into(),
+            kind: "ethernet".into(),
+            addresses: Vec::new(),
+            is_default: false,
+            is_up: up,
+            is_dormant: false,
+            network_name: None,
+            description: None,
+            link_speed_mbps: None,
+            index,
+            gateway: gateway.map(str::to_string),
+        }
+    }
+
+    /// 友好名重复时（板载与扩展坞都叫“以太网”）必须挑能承接默认出口的那块。
+    #[test]
+    fn duplicate_friendly_names_prefer_ready_interface() {
+        let rows = vec![
+            iface("以太网", 1, true, None),
+            iface("以太网", 2, true, Some("192.168.9.1")),
+        ];
+        let picked = pick_interface(&rows, "以太网").expect("found");
+        assert_eq!(picked.index, 2, "应优先选择有 IPv4 网关的那块网卡");
+    }
+
+    #[test]
+    fn duplicate_names_keep_first_when_both_ready() {
+        let rows = vec![
+            iface("以太网", 1, true, Some("10.0.0.1")),
+            iface("以太网", 3, true, Some("10.0.1.1")),
+        ];
+        assert_eq!(pick_interface(&rows, "以太网").unwrap().index, 1);
+    }
+
+    #[test]
+    fn unknown_name_resolves_to_none() {
+        let rows = vec![iface("WLAN", 7, true, Some("192.168.1.1"))];
+        assert!(pick_interface(&rows, "不存在").is_none());
     }
 }

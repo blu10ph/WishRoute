@@ -1,5 +1,7 @@
 # WishRoute
 
+[English](README.en.md) | [简体中文](README.md)
+
 Network Interface Policy Manager
 
 ## Project Introduction
@@ -8,10 +10,11 @@ WishRoute is a network interface policy management tool written in Rust, support
 
 ## Features
 
-- **Network Interface View**: List all system network interfaces, addresses, states, and the default exit interface
-- **Default Exit Switching**: Set the system default network interface
+- **Network Interface View**: List all system interfaces (type, Wi-Fi network name, IPv4 gateway, ifIndex, link speed), their states, and the default exit interface
+- **Default Exit Switching**: Set the system default network interface (on Windows via the interface metric, so it survives reconnects and reboots)
 - **Target Routing Policies**: Create, modify, and delete target IP/CIDR → exit interface policy routing rules
-- **Rule Persistence and Enable/Disable**: Rules can be persisted to the config file, support enable/disable, and rules no longer present in the system are marked stale
+- **Rule Persistence and Enable/Disable**: Rules can be persisted to the config file, support enable/disable, stale rules are marked, and `rule-apply` re-pushes them
+- **Auto Refresh**: The GUI re-reads interfaces and routes every 5 seconds (can be turned off), so plugging in or reconnecting needs no manual refresh
 - **Multi-backend Support**: Windows (IP Helper), Linux (rtnetlink), macOS; dynamic platform plugins (`wishroute-plugin-<os>`) are loaded after ABI version and interface-hash validation, falling back to the built-in backend on failure with the reason reported
 - **Graphical User Interface**: Teksilo GUI with Overview / Network Interfaces / Routing Rules / Settings tabs, sharing the interface language with the CLI
 - **On-Demand Privilege Elevation**: Read operations require no privileges; write operations trigger system elevation when denied (Windows UAC / Linux sudo) and execute after user confirmation; failures are not swallowed
@@ -56,6 +59,12 @@ wishroute rule-list
 wishroute rule-enable 10.0.0.0/8
 wishroute rule-disable 10.0.0.0/8
 
+# Re-apply rules that are enabled in the config but missing from the system table
+wishroute rule-apply
+
+# Show every interface, including NDIS filter bindings
+wishroute --verbose list
+
 # Delete a target rule
 wishroute rule-remove <rule ID>
 
@@ -66,7 +75,7 @@ wishroute gui
 wishroute --lang en-US status
 ```
 
-Subcommands: `list`, `status`, `set-default`, `rule-add`, `rule-remove`, `rule-enable`, `rule-disable`, `rule-list`, `gui`, plus the hidden internal subcommand `elevated-run` (elevated execution entry point, not exposed).
+Subcommands: `list`, `status`, `set-default`, `rule-add`, `rule-remove`, `rule-enable`, `rule-disable`, `rule-apply`, `rule-list`, `gui`, plus the hidden internal subcommand `elevated-run` (elevated execution entry point, not exposed).
 
 ## Configuration
 
@@ -76,6 +85,7 @@ Configuration example (`config.toml`):
 
 ```toml
 lang = "en-US"
+auto_refresh = true
 
 [[rules]]
 target = "10.0.0.0/8"
@@ -85,6 +95,7 @@ enabled = true
 ```
 
 - `lang`: Interface language, shared and persisted between CLI `--lang` and the GUI language selector.
+- `auto_refresh`: Whether the GUI re-reads interfaces and routes every 5 seconds; defaults to `true`, and configs written before this field existed are treated as enabled.
 - `rules`: The persisted rule layer (user intent); `enabled = true` means the rule should exist in the system routing table.
 
 ## Architecture
@@ -95,7 +106,8 @@ src/
 │   ├── contract.rs   # NetworkBackend trait contract
 │   ├── mock.rs       # Mock backend (testing/demo)
 │   ├── windows_backend.rs  # Windows native backend (IP Helper)
-│   ├── windows_route.rs    # Windows routing table read/write
+│   ├── windows_route.rs    # Windows routing table / interface metric read-write
+│   ├── windows_wlan.rs     # Windows Wi-Fi network name (SSID / profile name)
 │   ├── self_inspect.rs     # Windows network info self-inspection
 │   ├── linux_backend.rs    # Linux native backend (rtnetlink)
 │   ├── linux_route.rs      # Linux routing parsing
@@ -152,6 +164,28 @@ The project is hosted on both platforms, with identical content:
 ## Platform Plugins
 
 Plugin file `wishroute-plugin-<os>` (`.dll` / `.so` / `.dylib`) goes into the plugin directory (env var `WISHROUTE_PLUGIN_DIR`, default `plugins/` next to the executable). The loader validates `wishroute_plugin_abi_version` and the interface surface `wishroute.backend.v1.ipv4-routes`; mismatches are rejected and the built-in backend is used, with the reason written to stderr — no silent degradation.
+
+## Windows: Default Egress and NIC Identification
+
+**The default egress is switched through the interface metric.** Windows picks the default exit by `interface metric + route metric offset`, and DHCP / automatic metrics keep re-publishing each interface's own `0.0.0.0/0` route whenever the link changes. Re-pointing a single default route row is therefore neither reliable nor valid: `SetIpForwardEntry2` requires `DestinationPrefix` and `NextHop` to match an existing route *on the specified interface*, and the row's `InterfaceLuid` takes precedence over `InterfaceIndex` — keeping the old interface's LUID sends the write to the old interface. WishRoute instead writes the target interface's IPv4 metric (equivalent to `netsh interface ipv4 set interface <adapter> metric=N`, which also turns off its automatic metric, otherwise the stack re-derives it from link speed), then verifies that the default route with the best effective metric actually lands on the target interface. If it does not converge, or a step fails, every touched metric is restored from the snapshot. Metrics are interface settings, so the change survives reconnects and reboots.
+
+Inspect and revert manually:
+
+```powershell
+netsh interface ipv4 show interface        # current metric per interface
+netsh interface ipv4 set interface "Wi-Fi" metric=25
+netsh interface ipv4 set interface "Ethernet" metric=35
+```
+
+**NIC identification.** Enumeration passes `GAA_FLAG_INCLUDE_ALL_INTERFACES`: without it Windows returns only adapters that already have addresses bound, so an adapter that is connecting, disconnected, or still waiting for an address disappears from the list entirely (the "I connected Wi-Fi but only see Ethernet" case); the buffer is also retried on `ERROR_BUFFER_OVERFLOW` instead of failing the whole read. `IfOperStatusDormant` is shown as "ready..." rather than "disconnected". Rows are ordered default → eligible → other up → down, and each row shows a localized type (Wi-Fi / Wired / Tunnel / Virtual NIC / Cellular / Dial-up), the Wi-Fi network name (SSID, via `wlanapi`), the IPv4 gateway, ifIndex and link speed. The "Set as default" button shares one eligibility rule with the backend write path (link ready + IPv4 gateway), and a disabled button states its reason.
+
+**Driver filter bindings.** The same flag also surfaces NDIS lightweight filter bindings (named like `Adapter-WFP Native MAC Layer LightWeight Filter-0000`; 50 on a tested machine). They are not operable NICs, so the GUI collapses them and reports the count, the CLI skips them by default (`--verbose list` shows all), and the data marks them `kind = "binding"`. Classification uses structural signals (description ends with `-0000` and some other adapter's description is a `parent + "-"` prefix), not name guessing.
+
+**Rules live in the active table.** Routes added through `CreateIpForwardEntry2` are dropped when the interface reconnects or the system reboots, while the persisted config still records the intent. The GUI's "Re-apply stale rules" button and the CLI's `rule-apply` re-add the missing entries; enabled rules absent from the system are marked stale.
+
+**State refresh.** The GUI re-reads every 5 seconds (toggle in Settings, stored as `auto_refresh`). On a read failure the list keeps the previous rows and the interfaces page states the failure explicitly instead of silently showing stale data.
+
+Known limitations: IPv6 route management is not wired up yet (rejected with a typed error); wired vs wireless relies on `IfType`, so a few adapters such as Bluetooth PAN may still be labelled "Wired" (`PhysicalMediumType` would refine this); the UI blocks briefly while waiting for UAC.
 
 ## Privilege Elevation
 

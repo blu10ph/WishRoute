@@ -100,6 +100,12 @@ impl MacosBackend {
                     addresses: row.addresses,
                     is_default,
                     is_up: row.is_up,
+                    // macOS 的 status: inactive 由 is_up=false 表达；网络名需要
+                    // CoreWLAN，当前只在 Windows 侧接入，故留空。
+                    is_dormant: false,
+                    network_name: None,
+                    description: None,
+                    link_speed_mbps: None,
                     index,
                     gateway,
                 }

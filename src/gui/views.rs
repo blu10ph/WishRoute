@@ -37,6 +37,10 @@ pub(crate) struct SharedUi {
     pub(crate) status: Signal<String>,
     pub(crate) status_role: Signal<TextRole>,
     pub(crate) interfaces_hint: Signal<String>,
+    /// 最近一次读取失败的原因（空 = 数据是新的）。列表保留旧内容，但必须可见。
+    pub(crate) refresh_error: Signal<String>,
+    /// 设置页的自动刷新开关（缺省开启）。
+    pub(crate) auto_refresh: Signal<bool>,
     pub(crate) rules_hint: Signal<String>,
     pub(crate) interfaces_count: Signal<String>,
     pub(crate) rules_big: Signal<String>,
@@ -65,6 +69,8 @@ impl Clone for SharedUi {
             status: self.status.clone(),
             status_role: self.status_role.clone(),
             interfaces_hint: self.interfaces_hint.clone(),
+            refresh_error: self.refresh_error.clone(),
+            auto_refresh: self.auto_refresh.clone(),
             rules_hint: self.rules_hint.clone(),
             interfaces_count: self.interfaces_count.clone(),
             rules_big: self.rules_big.clone(),
@@ -354,17 +360,64 @@ fn view_interfaces(shared: &SharedUi) -> Box<dyn Widget> {
                     .style(TextStyleRole::Small)
                     .color(TextRole::Secondary)
                     .text(shared.interfaces_hint.clone()),
+            )
+            .child(
+                // 读取失败时列表是旧数据，必须显眼地说出来，不能静默留着过期行。
+                TextWidget::new(lit!(""))
+                    .style(TextStyleRole::Small)
+                    .color(TextRole::Error)
+                    .text(shared.refresh_error.clone()),
             ),
     ))
 }
 
-/// 接口列表的一行：徽章 + 地址 + 行尾“设为默认”。
+/// 接口类型的本地化标签。
+///
+/// 核心层给的是稳定键（`wifi` / `ethernet` / ...），界面不能直接把它印出来：
+/// 中文界面里出现裸的 “ethernet” 用户分不清有线还是无线。
+pub(crate) fn kind_label(kind: &str) -> String {
+    match kind {
+        "wifi" => tr!(gui_iface_kind_wifi()).resolve_now(),
+        "ethernet" => tr!(gui_iface_kind_ethernet()).resolve_now(),
+        "loopback" => tr!(gui_iface_kind_loopback()).resolve_now(),
+        "tunnel" => tr!(gui_iface_kind_tunnel()).resolve_now(),
+        "virtual" => tr!(gui_iface_kind_virtual()).resolve_now(),
+        "cellular" => tr!(gui_iface_kind_cellular()).resolve_now(),
+        "dialup" => tr!(gui_iface_kind_dialup()).resolve_now(),
+        "binding" => tr!(gui_iface_kind_binding()).resolve_now(),
+        _ => tr!(gui_iface_kind_other()).resolve_now(),
+    }
+}
+
+/// 不可设为默认的原因码 -> 本地化文案（原因码来自 `InterfaceInfo::default_block_reason`）。
+fn block_reason_text(reason: &str) -> String {
+    match reason {
+        "down" => tr!(gui_iface_blocked_down()).resolve_now(),
+        "no-gateway" => tr!(gui_iface_blocked_no_gateway()).resolve_now(),
+        _ => tr!(gui_iface_blocked_other()).resolve_now(),
+    }
+}
+
+/// IPv4 地址优先，方便一眼看出这块网卡走的网段。
+fn ipv4_first(addresses: &[String]) -> String {
+    let mut v4: Vec<&String> = addresses.iter().filter(|a| !a.contains(':')).collect();
+    let mut v6: Vec<&String> = addresses.iter().filter(|a| a.contains(':')).collect();
+    v4.append(&mut v6);
+    v4.iter().take(3).map(|a| a.as_str()).collect::<Vec<_>>().join("  ")
+}
+
+/// 接口列表的一行：名称 + 类型 / 状态徽章 + 明细行 + 行尾“设为默认”。
 fn interface_row(shared: &SharedUi, info: &InterfaceInfo) -> Box<dyn Widget> {
-    let kind_badge = Badge::new(lit!(info.kind.clone()));
+    let kind_badge = Badge::new(lit!(kind_label(&info.kind)));
     let state_badge = if info.is_up {
         Badge::new(tr!(cmd_list_up()))
             .background(SurfaceRole::Sunken)
             .text_role(TextRole::Success)
+    } else if info.is_dormant {
+        // 链路正在就绪（关联 / DHCP 中）：不是断开，稍后就会可用。
+        Badge::new(tr!(gui_iface_dormant()))
+            .background(SurfaceRole::Sunken)
+            .text_role(TextRole::Warning)
     } else {
         Badge::new(tr!(cmd_list_down()))
             .background(SurfaceRole::Sunken)
@@ -379,9 +432,43 @@ fn interface_row(shared: &SharedUi, info: &InterfaceInfo) -> Box<dyn Widget> {
     } else {
         None
     };
-    let addresses = info.addresses.join("   ");
 
-    let settable = info.is_up && !info.is_default;
+    // 明细行：网络名（Wi‑Fi 的 SSID）→ 网关 → ifIndex → 速率 → 硬件描述 → 地址。
+    let mut detail: Vec<String> = Vec::new();
+    if let Some(network) = &info.network_name {
+        detail.push(format!("{}: {network}", tr!(gui_iface_network()).resolve_now()));
+    }
+    if let Some(gw) = &info.gateway {
+        detail.push(format!(
+            "{} {gw}",
+            tr!(gui_iface_gateway()).resolve_now()
+        ));
+    } else {
+        detail.push(tr!(gui_iface_blocked_no_gateway()).resolve_now());
+    }
+    detail.push(format!("ifIndex {}", info.index));
+    if let Some(speed) = info.link_speed_mbps {
+        detail.push(format!("{speed} Mbps"));
+    }
+    if let Some(desc) = &info.description {
+        let short: String = desc.chars().take(46).collect();
+        detail.push(short);
+    }
+    let addresses = ipv4_first(&info.addresses);
+    if !addresses.is_empty() {
+        detail.push(addresses);
+    }
+    let detail_line = detail.join("   ·   ");
+
+    // 可点性与后端写路径共用同一判定：链路就绪 + 有 IPv4 网关。
+    let settable = info.can_host_default() && !info.is_default;
+    let blocked_reason = if info.is_default {
+        String::new()
+    } else {
+        info.default_block_reason()
+            .map(block_reason_text)
+            .unwrap_or_default()
+    };
     let button_label = if info.is_default {
         tr!(gui_iface_current_default()).resolve_now()
     } else {
@@ -392,28 +479,37 @@ fn interface_row(shared: &SharedUi, info: &InterfaceInfo) -> Box<dyn Widget> {
         .enabled(Signal::new(settable))
         .on_activate_fn(set_default_handler(shared, info.name.clone()));
 
-    Box::new(MinSize::new(0.0, 34.0).child(Padding::uniform(4.0).child(
-        HStack::new()
-            .spacing(10.0)
+    Box::new(MinSize::new(0.0, 56.0).child(Padding::uniform(5.0).child(
+        VStack::new()
+            .spacing(2.0)
             .child(
-                MinSize::new(200.0, 0.0).child(
-                    TextWidget::new(lit!(info.name.clone()))
-                        .style(TextStyleRole::BodyBold)
-                        .single_line(),
-                ),
+                HStack::new()
+                    .spacing(10.0)
+                    .child(
+                        MinSize::new(200.0, 0.0).child(
+                            TextWidget::new(lit!(info.name.clone()))
+                                .style(TextStyleRole::BodyBold)
+                                .single_line(),
+                        ),
+                    )
+                    .child(kind_badge)
+                    .child(state_badge)
+                    .child_opt(default_badge)
+                    .child(Spacer::new())
+                    .child(
+                        TextWidget::new(lit!(blocked_reason.clone()))
+                            .style(TextStyleRole::Small)
+                            .color(TextRole::Secondary)
+                            .single_line(),
+                    )
+                    .child(set_default_btn),
             )
-            .child(kind_badge)
-            .child(state_badge)
-            .child_opt(default_badge)
             .child(
-                Expand::horizontal().child(
-                    TextWidget::new(lit!(addresses))
-                        .style(TextStyleRole::Small)
-                        .color(TextRole::Secondary)
-                        .single_line(),
-                ),
-            )
-            .child(set_default_btn),
+                TextWidget::new(lit!(detail_line))
+                    .style(TextStyleRole::Small)
+                    .color(TextRole::Secondary)
+                    .single_line(),
+            ),
     )))
 }
 
@@ -421,6 +517,9 @@ fn interface_row(shared: &SharedUi, info: &InterfaceInfo) -> Box<dyn Widget> {
 fn set_default_handler(shared: &SharedUi, name: String) -> impl Fn(&mut EventContext) + 'static {
     let shared = shared.clone();
     move |_ctx: &mut EventContext| {
+        // 提权是同步等待 UAC 的过程，先把“在等什么”写进状态栏，
+        // 否则界面短暂无响应会被理解成“按钮没生效”。
+        shared.set_status(tr!(gui_status_waiting_uac()).resolve_now(), TextRole::Secondary);
         let plan = MutationPlan::single(MutationStep::SetDefaultInterface {
             interface: InterfaceId::new(name.clone()),
         });
@@ -430,11 +529,20 @@ fn set_default_handler(shared: &SharedUi, name: String) -> impl Fn(&mut EventCon
                     tr!(gui_status_default_changed(interface = name.clone())).resolve_now(),
                     TextRole::Success,
                 );
-                (shared.refresh)();
             }
-            Ok(report) => shared.set_status(report_text(&report), TextRole::Error),
-            Err(err) => shared.set_status(error_text(&err), TextRole::Error),
+            Ok(report) => {
+                shared.set_status(report_text(&report), TextRole::Error);
+                // 失败可能已经回滚或部分生效：立刻重读，别让用户看旧状态。
+                (shared.refresh)();
+                return;
+            }
+            Err(err) => {
+                shared.set_status(error_text(&err), TextRole::Error);
+                (shared.refresh)();
+                return;
+            }
         }
+        (shared.refresh)();
     }
 }
 
@@ -464,6 +572,14 @@ fn view_rules(shared: &SharedUi) -> Box<dyn Widget> {
             )
             .on_activate_fn(move |_ctx| refresh_action(&shared))
     };
+    // 路由条目只存在于活动路由表：Wi‑Fi 重连 / 重启后会被系统清掉，
+    // 而配置里的规则还在。给一个显式的“重新下发”入口，而不是让规则长期失效。
+    let reapply_btn = {
+        let shared = shared.clone();
+        Button::new(tr!(gui_rules_reapply()))
+            .variant(ButtonVariant::Tinted)
+            .on_activate_fn(move |_ctx| reapply_stale_rules(&shared))
+    };
 
     Box::new(Padding::uniform(20.0).child(
         VStack::new()
@@ -479,6 +595,7 @@ fn view_rules(shared: &SharedUi) -> Box<dyn Widget> {
                     .spacing(10.0)
                     .child(add_dialog)
                     .child(refresh_btn)
+                    .child(reapply_btn)
                     .child(Spacer::new())
                     .child(
                         TextWidget::new(lit!(""))
@@ -716,6 +833,53 @@ fn toggle_rule_handler(
     }
 }
 
+/// 重新下发“配置里已启用、系统里已消失”的规则。
+///
+/// Windows 的活动路由表在接口断开 / 重连、系统重启后会丢掉这些条目，
+/// 而持久化配置仍记录着用户意图。这里按同一确定性 rule_id 对齐，
+/// 只补缺失的，不重复写已生效的。
+fn reapply_stale_rules(shared: &SharedUi) {
+    let config = crate::config::load_config().unwrap_or_default();
+    let snapshot = match shared.service.inspect() {
+        Ok(snapshot) => snapshot,
+        Err(err) => {
+            shared.set_status(error_text(&err), TextRole::Error);
+            return;
+        }
+    };
+    let mut steps = Vec::new();
+    for rule in config.rules.iter().filter(|r| r.enabled) {
+        let Ok(target) = Target::parse(&rule.target) else {
+            continue;
+        };
+        let id = target.rule_id().to_string();
+        if snapshot.rules.iter().any(|s| s.rule_id.to_string() == id) {
+            continue;
+        }
+        steps.push(MutationStep::AddTargetRoute {
+            target,
+            interface: InterfaceId::new(rule.interface.clone()),
+            metric: rule.metric,
+        });
+    }
+    if steps.is_empty() {
+        shared.set_status(tr!(gui_rules_reapply_none()).resolve_now(), TextRole::Secondary);
+        return;
+    }
+    let count = steps.len();
+    shared.set_status(tr!(gui_status_waiting_uac()).resolve_now(), TextRole::Secondary);
+    let plan = MutationPlan::new(steps);
+    match crate::elevation::run_with_broker(&shared.service, &plan) {
+        Ok(report) if report.is_success() => shared.set_status(
+            tr!(gui_status_rules_reapplied(count = count.to_string())).resolve_now(),
+            TextRole::Success,
+        ),
+        Ok(report) => shared.set_status(report_text(&report), TextRole::Error),
+        Err(err) => shared.set_status(error_text(&err), TextRole::Error),
+    }
+    (shared.refresh)();
+}
+
 /// “添加规则”对话框内容：目标 / 出口接口（下拉）/ Metric（可选）。
 fn add_rule_content(shared: &SharedUi) -> DialogContent {
     let shared_for_add = shared.clone();
@@ -867,6 +1031,23 @@ fn view_settings(shared: &SharedUi) -> Box<dyn Widget> {
                 ),
             )
             .child(
+                GroupBox::new(tr!(gui_settings_refresh())).child(
+                    HStack::new()
+                        .spacing(10.0)
+                        .child(
+                            Toggle::new(shared.auto_refresh.clone())
+                                .on_change(on_auto_refresh_handler(shared)),
+                        )
+                        .child(TextWidget::new(tr!(gui_settings_auto_refresh())))
+                        .child(Spacer::new())
+                        .child(
+                            TextWidget::new(tr!(gui_settings_auto_refresh_desc()))
+                                .style(TextStyleRole::Small)
+                                .color(TextRole::Secondary),
+                        ),
+                ),
+            )
+            .child(
                 GroupBox::new(tr!(gui_settings_backend())).child(
                     VStack::new().spacing(6.0)
                         .child(
@@ -884,6 +1065,33 @@ fn view_settings(shared: &SharedUi) -> Box<dyn Widget> {
                 ),
             ),
     ))
+}
+
+/// 自动刷新开关：即时生效并持久化（写失败要在状态栏说清楚）。
+fn on_auto_refresh_handler(shared: &SharedUi) -> impl Fn(bool, &mut EventContext) + 'static {
+    let shared = shared.clone();
+    move |enabled: bool, _ctx: &mut EventContext| {
+        let mut config = crate::config::load_config().unwrap_or_default();
+        config.auto_refresh = Some(enabled);
+        if let Err(err) = crate::config::save_config(&config) {
+            shared.set_status(
+                tr!(error_config_error(detail = err.to_string())).resolve_now(),
+                TextRole::Error,
+            );
+            return;
+        }
+        shared.set_status(
+            tr!(gui_status_auto_refresh(
+                enabled = if enabled {
+                    tr!(gui_auto_refresh_on()).resolve_now()
+                } else {
+                    tr!(gui_auto_refresh_off()).resolve_now()
+                }
+            ))
+            .resolve_now(),
+            TextRole::Secondary,
+        );
+    }
 }
 
 /// 语言切换：运行时切换并持久化（设计文档 §6.3）。

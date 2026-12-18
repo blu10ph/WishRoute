@@ -165,11 +165,25 @@ fn default_enabled() -> bool {
 pub struct InterfaceInfo {
     pub id: InterfaceId,
     pub name: String,
-    /// 接口类型：wifi / ethernet / loopback / other ...
+    /// 接口类型：wifi / ethernet / loopback / tunnel / virtual / cellular / modem / other ...
     pub kind: String,
     pub addresses: Vec<String>,
     pub is_default: bool,
     pub is_up: bool,
+    /// 链路处于“就绪中”（Windows 的 `IfOperStatusDormant`：已连接但尚未
+    /// 完成认证 / DHCP，马上就会可用）。用于区分“真断开”与“正在起来”。
+    #[serde(default)]
+    pub is_dormant: bool,
+    /// 网络名称（Wi-Fi 的 SSID / 配置文件名，或有线网络的连接后缀）。
+    /// 这是用户在系统托盘里看到的名字，与 `name`（适配器友好名）不同。
+    #[serde(default)]
+    pub network_name: Option<String>,
+    /// 适配器硬件描述（如 “Intel(R) Wi-Fi 6E AX211 160MHz”），用于区分同名网卡。
+    #[serde(default)]
+    pub description: Option<String>,
+    /// 链路速率（Mbps）；未知或无线时可能为 0 / None。
+    #[serde(default)]
+    pub link_speed_mbps: Option<u64>,
     /// 平台原生接口索引（如 Windows 的 ifIndex）；仅平台适配层使用，
     /// CLI / GUI 展示不需要它。
     #[serde(default)]
@@ -179,10 +193,36 @@ pub struct InterfaceInfo {
     pub gateway: Option<String>,
 }
 
+impl InterfaceInfo {
+    /// 该接口是否有资格承接默认出口：链路就绪（含正在起来）且有 IPv4 网关。
+    ///
+    /// 入口层（GUI / CLI）与后端写路径必须共用这一判定，否则会出现
+    /// “按钮可点但注定失败”或“注定可用却被置灰”。
+    pub fn can_host_default(&self) -> bool {
+        (self.is_up || self.is_dormant) && self.gateway.is_some()
+    }
+
+    /// 不具备资格时的原因码（入口层据此查 i18n 表生成文案，核心层不含 UI 字符串）。
+    pub fn default_block_reason(&self) -> Option<&'static str> {
+        if self.can_host_default() {
+            None
+        } else if !(self.is_up || self.is_dormant) {
+            Some("down")
+        } else {
+            Some("no-gateway")
+        }
+    }
+
+    /// 是否是 NDIS 过滤器绑定（驱动挂在物理网卡上的过滤层，不是可操作网卡）。
+    /// 入口层默认把它们从列表里收起来，但仍保留在数据中供排查。
+    pub fn is_filter_binding(&self) -> bool {
+        self.kind == "binding"
+    }
+}
+
 /// 系统网络状态快照。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NetworkSnapshot {
-    pub interfaces: Vec<InterfaceInfo>,
+pub struct NetworkSnapshot {    pub interfaces: Vec<InterfaceInfo>,
     pub default_interface: Option<InterfaceId>,
     pub rules: Vec<TargetRule>,
 }
@@ -408,5 +448,58 @@ impl ExecutionReport {
             CompensationStatus::Failed { .. } => 6,
             _ => 0,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn iface(is_up: bool, is_dormant: bool, gateway: Option<&str>) -> InterfaceInfo {
+        InterfaceInfo {
+            id: InterfaceId::new("X"),
+            name: "X".into(),
+            kind: "wifi".into(),
+            addresses: vec!["192.168.1.5/24".into()],
+            is_default: false,
+            is_up,
+            is_dormant,
+            network_name: None,
+            description: None,
+            link_speed_mbps: None,
+            index: 7,
+            gateway: gateway.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn default_eligibility_requires_link_and_gateway() {
+        // 链路就绪 + 有网关 → 可承接默认出口。
+        assert!(iface(true, false, Some("192.168.1.1")).can_host_default());
+        // Dormant（正在起来）也算就绪中：马上会有路由，不该被当作断开。
+        assert!(iface(false, true, Some("192.168.1.1")).can_host_default());
+        // 没有 IPv4 网关：写默认路由注定失败，必须提前拦住。
+        assert_eq!(
+            iface(true, false, None).default_block_reason(),
+            Some("no-gateway")
+        );
+        // 真断开。
+        assert_eq!(
+            iface(false, false, Some("192.168.1.1")).default_block_reason(),
+            Some("down")
+        );
+        assert_eq!(iface(true, false, Some("1.1.1.1")).default_block_reason(), None);
+    }
+
+    #[test]
+    fn new_interface_fields_default_when_absent() {
+        // 旧配置 / 旧 JSON 不带新字段时必须能反序列化（向后兼容）。
+        let json = r#"{"id":"eth0","name":"eth0","kind":"ethernet","addresses":[],
+            "is_default":false,"is_up":true}"#;
+        let info: InterfaceInfo = serde_json::from_str(json).expect("deserialize legacy");
+        assert!(!info.is_dormant);
+        assert_eq!(info.network_name, None);
+        assert_eq!(info.description, None);
+        assert_eq!(info.link_speed_mbps, None);
     }
 }
