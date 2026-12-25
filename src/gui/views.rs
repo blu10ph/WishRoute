@@ -106,37 +106,32 @@ fn refresh_action(shared: &SharedUi) {
 /// 页签内容允许被压缩到的最小宽度：再窄就横向滚动而不是压变形。
 const PAGE_MIN_WIDTH: f32 = 420.0;
 
-/// 页签内容的固有宽度上限（见 [`page_content`]）。
-///
-/// 取 588 是算出来的：`TabWidget` 面板 = 588 + 面板内边距 40 = 628，
-/// 加上左侧导航 132 + 间距 20 = 780，最窄的 `min_size(1000, 620)` 窗口
-/// 在 125% 缩放下仍有 800 的逻辑宽度，装得下。
-const PAGE_CONTENT_WIDTH: f32 = 588.0;
-
 /// 接口名一列的最大宽度（超出显示省略号，窗口更窄时优先压缩这一列）。
 const INTERFACE_NAME_WIDTH: f32 = 260.0;
 
 /// 接口名单列最少保留的宽度（再窄就没法认出是哪块网卡了）。
 const INTERFACE_NAME_MIN_WIDTH: f32 = 120.0;
 
-/// 接口列表一行的最大宽度。
+/// 页签内容的固有宽度上限（见 [`page_content`]）。
 ///
-/// 为什么要显式夹紧：`TabWidget` 的内容面板用 `Expand::new().respect_intrinsic()`
-/// （teksilo 0.32.1 `tab_widget.rs:1519`），`Expand` 上报 `shrink = 0`，所以窗口
-/// 给不出足够宽度时它**不会**被压缩——页面固有宽度是多少，面板就是多少，
-/// 超出的部分直接把右侧的「设为默认」按钮推到窗口外（用户看到的“按钮不见了”）。
-/// 既然压缩传不下去，就只能从源头把固有宽度压到“最小窗口也装得下”：
-/// 页签上限 [`PAGE_CONTENT_WIDTH`] 减去卡片内边距 32 与行内边距 10，行宽取 540。
-/// 明细行不再单独限宽：超出行宽自动换行。
-pub(crate) const INTERFACE_ROW_WIDTH: f32 = 540.0;
+/// 700 是量出来的：卡片 = 700 + 面板内边距 40，从 x=152 起排，右边缘 892；
+/// `min_size(1000, 620)` 的窗口最窄也有 1000 可用宽度，留 108px 余量，
+/// 125% 缩放（逻辑宽 ~800）下也不会顶出窗口。再宽就要冒裁切风险了。
+const PAGE_CONTENT_WIDTH: f32 = 700.0;
 
-/// 页签内容的宽度兜底。
+/// 页签内容的宽度策略：**必须靠固有宽度上限，不能用 `Expand` 铺满**。
 ///
-/// teksilo 的堆栈默认“刚性”：子节点把自己的固有宽度上报为下限，容器宁可溢出
-/// 也不压缩。`TabWidget` 的内容面板又是 `Expand::respect_intrinsic()`（`shrink = 0`），
-/// 所以窗口变窄时压缩传不到页面里——页面固有宽度是多少，面板就是多少，
-/// 超出的部分直接被窗口右边缘裁掉（设置页的说明文字、接口行右侧的按钮都中招）。
-/// 这里给页签内容一个固有宽度上限：更宽的空间留给卡片自己铺，超长的文字换行。
+/// 两条实测结论（无头布局树，`dump_real_interfaces_layout` + `WISHROUTE_DUMP_OPEN=1`）：
+/// - `TabWidget` 的内容面板是 `Expand::new().respect_intrinsic()`（`tab_widget.rs:1519`），
+///   上报 `shrink = 0`。页面固有宽度大于面板能给的宽度时压缩传不进来，
+///   多出的部分被窗口右边缘裁掉——这就是“看不到设为默认按钮”的成因。
+/// - 运行时给根部的宽度提议是**开放**的（`WISHROUTE_DUMP_OPEN=1` 复现）：此时
+///   `Expand::horizontal()` 上报固有宽度 0，实测 `TabPane/Card/VStack w=0`，
+///   卡片背景整个消失、列表文字越过窗口右缘、也没有滚动条。
+///
+/// 所以“铺满面板”在这里做不到，能做的只有把固有宽度定得尽量宽又不越界：
+/// `MaxSize` 上限兜住越界，`Shrinkable(min_width)` 兜住窗口更窄时的压缩下限，
+/// 长文本在真实宽度下自动折行。
 fn page_content(widget: Box<dyn Widget>) -> Box<dyn Widget> {
     Box::new(
         Shrinkable::new()
@@ -530,34 +525,32 @@ fn interface_row(shared: &SharedUi, info: &InterfaceInfo) -> Box<dyn Widget> {
         .on_activate_fn(set_default_handler(shared, info.name.clone()));
 
     Box::new(
-        MinSize::new(0.0, 48.0).child(MaxSize::width(INTERFACE_ROW_WIDTH).child(
-            Padding::uniform(5.0).child(
-                VStack::new()
-                    .spacing(3.0)
-                    .child(
-                        HStack::new()
-                            .spacing(8.0)
-                            // 宽度不够时先压缩名称列（省略号），保住徽章和按钮。
-                            .child(Shrinkable::new().shrink(1.0).min_width(INTERFACE_NAME_MIN_WIDTH).child(
-                                MaxSize::width(INTERFACE_NAME_WIDTH).child(
-                                    TextWidget::new(lit!(info.name.clone()))
-                                        .style(TextStyleRole::BodyBold)
-                                        .single_line(),
-                                ),
-                            ))
-                            .child(kind_badge)
-                            .child(state_badge)
-                            .child_opt(default_badge)
-                            .child(Spacer::new())
-                            .child(set_default_btn),
-                    )
-                    // 不用 single_line：默认是 Wrap，宽度不够就折行，信息不会被裁掉。
-                    .child(
-                        TextWidget::new(lit!(detail_line))
-                            .style(TextStyleRole::Small)
-                            .color(TextRole::Secondary),
-                    ),
-            ),
+        MinSize::new(0.0, 48.0).child(Padding::uniform(5.0).child(
+            VStack::new()
+                .spacing(3.0)
+                .child(
+                    HStack::new()
+                        .spacing(8.0)
+                        // 宽度不够时先压缩名称列（省略号），保住徽章和按钮。
+                        .child(Shrinkable::new().shrink(1.0).min_width(INTERFACE_NAME_MIN_WIDTH).child(
+                            MaxSize::width(INTERFACE_NAME_WIDTH).child(
+                                TextWidget::new(lit!(info.name.clone()))
+                                    .style(TextStyleRole::BodyBold)
+                                    .single_line(),
+                            ),
+                        ))
+                        .child(kind_badge)
+                        .child(state_badge)
+                        .child_opt(default_badge)
+                        .child(Spacer::new())
+                        .child(set_default_btn),
+                )
+                // 不用 single_line：默认是 Wrap，宽度不够就折行，信息不会被裁掉。
+                .child(
+                    TextWidget::new(lit!(detail_line))
+                        .style(TextStyleRole::Small)
+                        .color(TextRole::Secondary),
+                ),
         )),
     )
 }

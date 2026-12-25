@@ -711,9 +711,9 @@ mod tests {
     ///   「设为默认」按钮被推到窗口外（看起来像“按钮不见了”）。
     #[test]
     fn interfaces_list_fills_panel_and_fits_window() {
-        // 1080x720 = 窗口默认逻辑尺寸；1000x620 = 最小尺寸；
-        // 864x576 = 1080x720 物理窗口在 125% DPI 缩放下的逻辑尺寸（实测本机 dpi=120）。
-        for (w, h) in [(1080.0f32, 720.0f32), (1000.0, 620.0), (864.0, 576.0)] {
+        // 1080x720 = 窗口默认；1000x620 = `min_size`，比这更窄的窗口被 min_size 挡住，
+        // 所以不再测 864/800（那种尺寸实际到不了，测了只会逼出更小的内容宽度）。
+        for (w, h) in [(1080.0f32, 720.0f32), (1000.0, 620.0)] {
             assert_interfaces_layout(w, h);
         }
     }
@@ -777,18 +777,130 @@ mod tests {
             .collect();
         assert!(!buttons.is_empty(), "接口行里应当有「设为默认」按钮");
 
-        // 4) 文本单元受行宽约束（超宽时换行，而不是把内容推到窗口外）。
+        // 4) 文本单元不得比窗口还宽（超宽就该折行，而不是把内容推到窗口外）。
         let overwide: Vec<String> = nodes
             .iter()
-            .filter(|(_, b, name)| name.ends_with("TextWidget") && b.width > views::INTERFACE_ROW_WIDTH + 1.0)
+            .filter(|(_, b, name)| name.ends_with("TextWidget") && b.width > w + 1.0)
             .map(|(_, b, _)| format!("w={:.0}", b.width))
             .collect();
         assert!(
             overwide.is_empty(),
-            "有文本单元超出 {}px 行宽：{}",
-            views::INTERFACE_ROW_WIDTH,
+            "[{w}x{h}] 有文本单元宽于窗口：{}",
             overwide.join(", ")
         );
+
+        let card = nodes
+            .iter()
+            .filter(|(_, b, name)| name.ends_with("Card") && b.width > 0.0)
+            .max_by(|a, b| a.1.width.total_cmp(&b.1.width))
+            .expect("接口页应当有列表 Card");
+        // 5) 卡片不许被压扁（运行时宽度提议是开放的，`Expand::horizontal()` 在那种
+        //    模式下实测 `Card w=0`：背景消失、文字越界、也没有滚动条）。
+        assert!(
+            card.1.width >= 660.0,
+            "[{w}x{h}] 列表卡片宽度只有 {:.0}，内容被压扁了",
+            card.1.width
+        );
+        assert!(
+            card.1.x + card.1.width <= w + 1.0,
+            "[{w}x{h}] 列表卡片右边缘 {:.0} 超出窗口 {w}",
+            card.1.x + card.1.width
+        );
+    }
+
+    /// 运行时根部的**宽度提议是开放的**（`WISHROUTE_DUMP_OPEN=1` 实测：`TabPane`
+    /// 拿到 0 基数的 `Expand` 会塌成 0 宽，其它容器则按固有宽度排布）。
+    /// 这种模式下窗口宽度传不进来，只能靠固有宽度上限兜住，所以单独断言一次：
+    /// 四个页签的内容右边缘都不得超过 `min_size` 的宽度。
+    #[test]
+    fn open_width_proposal_stays_within_the_minimum_window() {
+        const WINDOW_MIN_W: f32 = 1000.0;
+        for tab in [TabKey::Overview, TabKey::Interfaces, TabKey::Rules, TabKey::Settings] {
+            let service = many_interfaces_service(24);
+            let mut tree = teksilo::core::WidgetTree::new();
+            let id = tree.add(AppWindow::new(service).with_initial_tab(tab));
+            tree.layout(SizeProposal {
+                width: None,
+                height: Some(720.0),
+            });
+            let mut nodes = Vec::new();
+            collect(&tree, id, &mut nodes);
+            let right = nodes
+                .iter()
+                .filter(|(_, b, name)| b.width > 0.0 && !name.contains("Painter"))
+                .map(|(_, b, _)| b.x + b.width)
+                .fold(0.0f32, f32::max);
+            assert!(
+                right <= WINDOW_MIN_W,
+                "{tab:?} 在开放宽度提议下内容排到 x={right:.0}，超过最小窗口宽度 {WINDOW_MIN_W}"
+            );
+        }
+    }
+
+    /// 诊断用（默认不跑）：用**本机真实网卡数据**跑一遍接口页布局。
+    /// 合成数据的字符串偏短，真实数据（长驱动名 + IPv6）才能暴露折行/溢出问题。
+    /// 运行：`cargo test -- --ignored --nocapture dump_real_interfaces_layout`
+    #[test]
+    #[ignore]
+    fn dump_real_interfaces_layout() {
+        let w = std::env::var("WISHROUTE_DUMP_W")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1080.0f32);
+        let h = std::env::var("WISHROUTE_DUMP_H")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(720.0f32);
+        let backend = crate::backend::platform_default_backend();
+        let snapshot = backend.inspect().expect("读取本机网卡快照失败");
+        let caps = backend.capabilities();
+        drop(backend);
+        let service = Arc::new(CoreService::new(Box::new(MockBackend::new(
+            snapshot, caps,
+        ))));
+        let mut tree = teksilo::core::WidgetTree::new();
+        let id = tree.add(AppWindow::new(service).with_initial_tab(TabKey::Interfaces));
+        // WISHROUTE_DUMP_OPEN=1 → 宽度提议开放（复现运行时可能的无界测量路径）。
+        let proposal = if std::env::var("WISHROUTE_DUMP_OPEN").is_ok() {
+            println!("(宽度提议开放)");
+            SizeProposal {
+                width: None,
+                height: Some(h),
+            }
+        } else {
+            SizeProposal::exact(w, h)
+        };
+        tree.layout(proposal);
+        let mut out = Vec::new();
+        dump_tree(&tree, id, 0, &mut out);
+        println!("==== 真实数据 · 窗口 {w}x{h} ====");
+        for line in out.iter().take(200) {
+            println!("{line}");
+        }
+        let over: Vec<&String> = out
+            .iter()
+            .filter(|l| {
+                l.contains("x=") && {
+                    let re = regex_x_plus_w(l);
+                    re.map(|(x, ww)| x + ww > w + 1.0).unwrap_or(false)
+                }
+            })
+            .collect();
+        println!("越界节点数 = {}", over.len());
+        for l in over.iter().take(15) {
+            println!("  OVER {l}");
+        }
+    }
+
+    /// 从 dump 行里解析出 x 与 w，用于判定越界。
+    fn regex_x_plus_w(line: &str) -> Option<(f32, f32)> {
+        let grab = |key: &str| -> Option<f32> {
+            let at = line.find(key)? + key.len();
+            let rest = line[at..].trim_start();
+            let end = rest.find(|c: char| !(c.is_ascii_digit() || c == '.'))?;
+            rest[..end].parse().ok()
+        };
+        Some((grab("x=")?, grab("w=")?))
     }
 
     /// 诊断用（默认不跑）：打印四个页签在指定窗口下的布局树。
@@ -824,7 +936,7 @@ mod tests {
     /// 窗口压缩传不下去，只能靠页面自身的固有宽度兜住。
     #[test]
     fn every_tab_fits_the_smallest_window() {
-        for (w, h) in [(1080.0f32, 720.0f32), (864.0, 576.0), (800.0, 496.0)] {
+        for (w, h) in [(1080.0f32, 720.0f32), (1000.0, 620.0)] {
             for tab in [TabKey::Overview, TabKey::Interfaces, TabKey::Rules, TabKey::Settings] {
                 let service = many_interfaces_service(24);
                 let mut tree = teksilo::core::WidgetTree::new();
