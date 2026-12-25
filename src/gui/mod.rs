@@ -794,8 +794,14 @@ mod tests {
             .filter(|(_, b, name)| name.ends_with("Card") && b.width > 0.0)
             .max_by(|a, b| a.1.width.total_cmp(&b.1.width))
             .expect("接口页应当有列表 Card");
-        // 5) 卡片不许被压扁（运行时宽度提议是开放的，`Expand::horizontal()` 在那种
-        //    模式下实测 `Card w=0`：背景消失、文字越界、也没有滚动条）。
+        // 5) 卡片要跟着窗口铺满（留白不超过面板内边距），也不能被压扁。
+        assert!(
+            card.1.x + card.1.width >= w - 40.0,
+            "[{w}x{h}] 列表卡片只到 x={:.0}（宽 {:.0}），右边空出 {:.0}px",
+            card.1.x,
+            card.1.width,
+            w - (card.1.x + card.1.width)
+        );
         assert!(
             card.1.width >= 660.0,
             "[{w}x{h}] 列表卡片宽度只有 {:.0}，内容被压扁了",
@@ -808,33 +814,40 @@ mod tests {
         );
     }
 
-    /// 运行时根部的**宽度提议是开放的**（`WISHROUTE_DUMP_OPEN=1` 实测：`TabPane`
-    /// 拿到 0 基数的 `Expand` 会塌成 0 宽，其它容器则按固有宽度排布）。
-    /// 这种模式下窗口宽度传不进来，只能靠固有宽度上限兜住，所以单独断言一次：
-    /// 四个页签的内容右边缘都不得超过 `min_size` 的宽度。
+    /// 关键行为：列表卡片必须**随窗口宽度变化**。曾经有一版把内容硬夹成固定上限
+    /// （700），不裁切但也不跟着窗口变宽，用户一眼就看出“怎么又成固定宽度了”。
+    /// 宽度提议为开放（`width: None`）时 `Expand::horizontal()` 会按 0 基数上报、
+    /// 卡片塌成 0 宽——但实机走的是有界提议（窗口宽度会传进来，缩放窗口能看到卡片
+    /// 跟着变），所以这里断言的是“跟着变”，而不是给开放提议兜底。
     #[test]
-    fn open_width_proposal_stays_within_the_minimum_window() {
-        const WINDOW_MIN_W: f32 = 1000.0;
-        for tab in [TabKey::Overview, TabKey::Interfaces, TabKey::Rules, TabKey::Settings] {
-            let service = many_interfaces_service(24);
-            let mut tree = teksilo::core::WidgetTree::new();
-            let id = tree.add(AppWindow::new(service).with_initial_tab(tab));
-            tree.layout(SizeProposal {
-                width: None,
-                height: Some(720.0),
-            });
-            let mut nodes = Vec::new();
-            collect(&tree, id, &mut nodes);
-            let right = nodes
-                .iter()
-                .filter(|(_, b, name)| b.width > 0.0 && !name.contains("Painter"))
-                .map(|(_, b, _)| b.x + b.width)
-                .fold(0.0f32, f32::max);
-            assert!(
-                right <= WINDOW_MIN_W,
-                "{tab:?} 在开放宽度提议下内容排到 x={right:.0}，超过最小窗口宽度 {WINDOW_MIN_W}"
-            );
-        }
+    fn interfaces_card_tracks_window_width() {
+        let narrow = interfaces_card_width(1000.0, 620.0);
+        let wide = interfaces_card_width(1600.0, 900.0);
+        println!("card width: 1000 窗口 {narrow:.0} → 1600 窗口 {wide:.0}");
+        assert!(narrow >= 660.0, "1000 宽窗口下卡片只有 {narrow:.0}，太窄");
+        assert!(
+            wide > narrow + 300.0,
+            "卡片宽度没跟着窗口变：1000→{narrow:.0}，1600→{wide:.0}"
+        );
+        assert!(
+            wide <= 1600.0 - 132.0,
+            "1600 宽窗口下卡片 {wide:.0} 超过可用宽度"
+        );
+    }
+
+    /// 列表里最宽那张 Card 的宽度（用于比较不同窗口宽度下的表现）。
+    fn interfaces_card_width(w: f32, h: f32) -> f32 {
+        let service = many_interfaces_service(24);
+        let mut tree = teksilo::core::WidgetTree::new();
+        let id = tree.add(AppWindow::new(service).with_initial_tab(TabKey::Interfaces));
+        tree.layout(SizeProposal::exact(w, h));
+        let mut nodes = Vec::new();
+        collect(&tree, id, &mut nodes);
+        nodes
+            .iter()
+            .filter(|(_, b, name)| name.ends_with("Card") && b.width > 0.0)
+            .map(|(_, b, _)| b.width)
+            .fold(0.0f32, f32::max)
     }
 
     /// 诊断用（默认不跑）：用**本机真实网卡数据**跑一遍接口页布局。

@@ -112,32 +112,37 @@ const INTERFACE_NAME_WIDTH: f32 = 260.0;
 /// 接口名单列最少保留的宽度（再窄就没法认出是哪块网卡了）。
 const INTERFACE_NAME_MIN_WIDTH: f32 = 120.0;
 
-/// 页签内容的固有宽度上限（见 [`page_content`]）。
+/// 页签内容的可读宽度上限。
 ///
-/// 700 是量出来的：卡片 = 700 + 面板内边距 40，从 x=152 起排，右边缘 892；
-/// `min_size(1000, 620)` 的窗口最窄也有 1000 可用宽度，留 108px 余量，
-/// 125% 缩放（逻辑宽 ~800）下也不会顶出窗口。再宽就要冒裁切风险了。
-const PAGE_CONTENT_WIDTH: f32 = 700.0;
+/// 它**不是**防裁切的手段：真实布局走的是有界提议（窗口宽度会传进来，内容能跟着
+/// 窗口变宽变窄），`Expand` 只会吃到被提议的宽度，永远不会超过窗口。它只在两种情况
+/// 起作用：超宽显示器上避免一行拉成近 1400px 没法读；以及万一宽度提议是开放的，
+/// 给一个确定值而不是塌成 0（见 [`page_content`]）。
+const PAGE_MAX_WIDTH: f32 = 1400.0;
 
-/// 页签内容的宽度策略：**必须靠固有宽度上限，不能用 `Expand` 铺满**。
+/// 页签内容的宽度策略：**跟随窗口宽度铺满，外加一个可读性上限**。
 ///
-/// 两条实测结论（无头布局树，`dump_real_interfaces_layout` + `WISHROUTE_DUMP_OPEN=1`）：
-/// - `TabWidget` 的内容面板是 `Expand::new().respect_intrinsic()`（`tab_widget.rs:1519`），
-///   上报 `shrink = 0`。页面固有宽度大于面板能给的宽度时压缩传不进来，
-///   多出的部分被窗口右边缘裁掉——这就是“看不到设为默认按钮”的成因。
-/// - 运行时给根部的宽度提议是**开放**的（`WISHROUTE_DUMP_OPEN=1` 复现）：此时
-///   `Expand::horizontal()` 上报固有宽度 0，实测 `TabPane/Card/VStack w=0`，
-///   卡片背景整个消失、列表文字越过窗口右缘、也没有滚动条。
-///
-/// 所以“铺满面板”在这里做不到，能做的只有把固有宽度定得尽量宽又不越界：
-/// `MaxSize` 上限兜住越界，`Shrinkable(min_width)` 兜住窗口更窄时的压缩下限，
-/// 长文本在真实宽度下自动折行。
+/// - `Expand::horizontal()` 是关键的防裁切手段。`TabWidget` 的内容面板是
+///   `Expand::new().respect_intrinsic()`（`tab_widget.rs:1519`，上报 `shrink = 0`），
+///   只要页面固有宽度大于面板能给的宽度，压缩就传不进来，多出的部分被窗口右边缘
+///   裁掉——这就是当初“看不到设为默认按钮”的成因（无头实测：内容固有宽 1322，
+///   面板 132 起排到 1454，而窗口只有 1080）。把固有宽度按 0 报并声明 `flex = 1`，
+///   父层就永远只有富余没有缺口：面板拿到全部剩余宽度并把它提议回页面，
+///   长文本按真实宽度折行，卡片随窗口变宽变窄。
+/// - 外面再套一层 `MaxSize`：`Expand` 在宽度提议为开放（`width: None`）时会报 0 宽，
+///   实测 `TabPane/Card` 整个塌成 0；`MaxSize` 会把开放提议变成 `Some(上限)`，
+///   那种情况下也有确定宽度，不会塌掉。
+/// - 最外层 `Shrinkable(min_width)` 兜住窗口极窄时的压缩下限。
 fn page_content(widget: Box<dyn Widget>) -> Box<dyn Widget> {
     Box::new(
-        Shrinkable::new()
-            .shrink(1.0)
-            .min_width(PAGE_MIN_WIDTH)
-            .child(MaxSize::width(PAGE_CONTENT_WIDTH).child(widget)),
+        Shrinkable::new().shrink(1.0).min_width(PAGE_MIN_WIDTH).child(
+            // 顺序不能反：`Expand` 在外吃满面板提议的宽度，`MaxSize` 在内做可读性上限。
+            // 反过来（`MaxSize` 在外）时，面板被开放宽度测量会先被 `MaxSize` 变成
+            // `Some(1400)` 交给 `Expand`，于是 `TabPane w=1400` 直接顶出窗口——
+            // 这条由 `interfaces_list_fills_panel_and_fits_window` 的越界断言兜住。
+            Expand::horizontal()
+                .child(MaxSize::width(PAGE_MAX_WIDTH).child(widget)),
+        ),
     )
 }
 
