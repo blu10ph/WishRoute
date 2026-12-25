@@ -71,6 +71,9 @@ wishroute rule-remove <rule ID>
 # Launch the graphical user interface
 wishroute gui
 
+# Open directly on a given view (overview / interfaces / rules / settings)
+wishroute gui --tab interfaces
+
 # Specify the interface language
 wishroute --lang en-US status
 ```

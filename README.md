@@ -71,6 +71,9 @@ wishroute rule-remove <规则 ID>
 # 启动图形界面
 wishroute gui
 
+# 启动后直接停在指定视图（overview / interfaces / rules / settings）
+wishroute gui --tab interfaces
+
 # 指定界面语言
 wishroute --lang zh-CN status
 ```

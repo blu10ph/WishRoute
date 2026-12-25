@@ -120,6 +120,26 @@ pub struct Cli {
     pub command: Commands,
 }
 
+/// `gui --tab` 的取值：启动后直接停在哪个视图。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
+pub enum GuiTab {
+    Overview,
+    Interfaces,
+    Rules,
+    Settings,
+}
+
+impl GuiTab {
+    fn to_key(self) -> crate::gui::TabKey {
+        match self {
+            GuiTab::Overview => crate::gui::TabKey::Overview,
+            GuiTab::Interfaces => crate::gui::TabKey::Interfaces,
+            GuiTab::Rules => crate::gui::TabKey::Rules,
+            GuiTab::Settings => crate::gui::TabKey::Settings,
+        }
+    }
+}
+
 #[derive(Subcommand, Debug)]
 pub enum Commands {
     /// 列出所有网络接口和当前默认出口
@@ -178,7 +198,11 @@ pub enum Commands {
     RuleList,
 
     /// 启动图形界面
-    Gui,
+    Gui {
+        /// 启动后停在的视图（默认 overview）
+        #[arg(long, value_name = "VIEW", default_value = "overview")]
+        tab: GuiTab,
+    },
 
     /// 内部子命令：提权 helper 以管理员身份重放计划（不对外展示）
     #[command(hide = true)]
@@ -409,9 +433,9 @@ pub fn run(cli: &Cli, service: &CoreService) -> Result<i32, BackendError> {
             Ok(0)
         }
 
-        Commands::Gui => {
+        Commands::Gui { tab } => {
             println!("{}", tr("cmd-gui-launching"));
-            crate::gui::launch().map_err(BackendError::Unknown)?;
+            crate::gui::launch(Some(tab.to_key())).map_err(BackendError::Unknown)?;
             Ok(0)
         }
 

@@ -34,9 +34,9 @@ const HISTORY_LIMIT: usize = 6;
 /// 自动刷新间隔（秒）。节流订阅只在窗口可见时唤醒事件循环。
 const AUTO_REFRESH_SECS: u64 = 5;
 
-/// 四个视图的键（测试里用它指定初始页，无需真实点击）。
+/// 四个视图的键。测试用它指定初始页，`gui --tab` 也用它决定启动后停在哪个视图。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TabKey {
+pub enum TabKey {
     Overview,
     Interfaces,
     Rules,
@@ -76,9 +76,8 @@ impl AppWindow {
         }
     }
 
-    /// 测试用：直接指定初始显示的视图（真实点击由 TabWidget 自己写信号）。
-    #[cfg(test)]
-    pub(crate) fn with_initial_tab(mut self, tab: TabKey) -> Self {
+    /// 指定启动时显示的视图（`gui --tab`）；真实点击由 TabWidget 自己写信号。
+    pub fn with_initial_tab(mut self, tab: TabKey) -> Self {
         self.initial_tab = Some(tab);
         self
     }
@@ -153,7 +152,9 @@ pub(crate) struct RuleRowData {
 }
 
 /// 启动图形界面。阻塞直到窗口关闭。
-pub fn launch() -> Result<(), String> {
+///
+/// `initial_tab` 为 `Some` 时启动后直接停在该视图（`gui --tab`），否则停在总览。
+pub fn launch(initial_tab: Option<TabKey>) -> Result<(), String> {
     let service = Arc::new(CoreService::new(crate::backend::platform_default_backend()));
 
     // 语言优先级与 CLI 一致：配置文件（GUI 语言选择器持久化处）> 系统 locale。
@@ -184,7 +185,13 @@ pub fn launch() -> Result<(), String> {
                 // 左侧导航约 132 + 页面内边距 + 接口行的宽度预算需要约 1000px；
                 // 再窄内容就要被裁，所以直接限制窗口的最小尺寸。
                 .min_size(1000, 620)
-                .root(move |tree, _state| tree.add(AppWindow::new(Arc::clone(&service)))),
+                .root(move |tree, _state| {
+            let mut window = AppWindow::new(Arc::clone(&service));
+            if let Some(tab) = initial_tab {
+                window = window.with_initial_tab(tab);
+            }
+            tree.add(window)
+        }),
         )
         .run();
     Ok(())
