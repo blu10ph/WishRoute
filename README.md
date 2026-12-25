@@ -31,7 +31,7 @@ cargo build --release
 
 构建产物：`target/release/wishroute`（Windows 为 `wishroute.exe`）。
 
-v0.1.0 已提供四平台预构建包（Windows / Linux / macOS Intel / macOS Apple Silicon），可在 [GitHub Releases](https://github.com/blu10ph/WishRoute/releases/tag/v0.1.0) 或 [Gitee 发行版](https://gitee.com/blu10ph/WishRoute/releases/tag/v0.1.0) 下载。
+v0.1.1 提供四平台预构建包（Windows / Linux / macOS Intel / macOS Apple Silicon），可在 [GitHub Releases](https://github.com/blu10ph/WishRoute/releases/tag/v0.1.1) 或 [Gitee 发行版](https://gitee.com/blu10ph/WishRoute/releases/tag/v0.1.1) 下载；上一版见 [v0.1.0](https://github.com/blu10ph/WishRoute/releases/tag/v0.1.0)。
 
 ### 常用命令
 
@@ -188,7 +188,7 @@ netsh interface ipv4 set interface "WLAN" metric=35
 
 **状态刷新。** GUI 每 5 秒自动重读（设置页可关闭，写入 `auto_refresh`）；读取失败时列表保留上次内容并显式提示“刷新失败……可能是过期数据”，不会静默停在旧状态。
 
-**界面布局。** 窗口默认 1080×720、最小 1000×620。`TabWidget` 的内容面板用 `Expand::respect_intrinsic()`（`Expand` 上报 `shrink = 0`），窗口变窄时压缩传不进页面，页面固有宽度是多少面板就是多少——所以内容必须从源头限宽：页签内容上限 588px，接口行上限 540px，接口名列 260px（空间不足时优先压缩这一列，最低 120px，超出显示省略号），类型 / 状态徽章跟在后面，「设为默认」按钮固定在行右侧；第二行「网络名 · 网关 · 速率 · ifIndex · 描述」超出行宽自动换行，不会被窗口边缘直接裁掉。列表区用 `Expand` 吃满面板剩余高度——此前 `ScrollArea` 拿不到高度提议时回退成固定 200px，可视区域远小于面板高度（现在 1080×720 窗口下视口约 480px）。回归测试 `every_tab_fits_the_smallest_window` 会在 1080×720 / 864×576 / 800×496 三种窗口下检查四个页签都没有内容越界。
+**界面布局。** 窗口默认 1080×720、最小 1000×620。页签内容**跟随窗口宽度伸缩**：`TabWidget` 的内容面板是 `Expand::respect_intrinsic()`（上报 `shrink = 0`），只要页面固有宽度大于面板能给宽度，压缩就传不进来、多出的部分被窗口右边缘裁掉；所以页面外层用 `Expand::horizontal()`（固有宽度按 0 计、`flex = 1`）吃满面板，`MaxSize(1400)` 只作超宽显示器下的可读性上限，`Shrinkable(min_width)` 兜住极窄窗口。注意顺序不能反：`MaxSize` 套在 `Expand` 外面会把开放测量变成 `Some(1400)` 交给 `Expand`，实测 `TabPane w=1400` 直接顶出窗口。接口行两排式：上排「接口名（上限 260px，空间不足先压缩这一列，最低 120px，超出显示省略号）+ 类型 / 状态徽章 + 行尾「设为默认」按钮」，下排「网络名 · 网关 · 速率 · ifIndex · 描述」按真实宽度自动换行。列表区用 `Expand` 吃满面板剩余高度——此前 `ScrollArea` 拿不到高度提议时回退成固定 200px，可视区域远小于面板高度（现在 1080×720 下视口 876×480，卡片右边缘 1060、按钮 x=899..1039）。回归测试：`every_tab_fits_the_smallest_window` 检查四个页签在 1080×720 / 1000×620 下无内容越界，`interfaces_card_tracks_window_width` 检查卡片确实随窗口变宽（1000→828、1600→1428），`interfaces_list_fills_panel_and_fits_window` 检查列表吃满面板高度、按钮不越界、卡片不被压扁；`dump_real_interfaces_layout`（`#[ignore]`，可用 `WISHROUTE_DUMP_W/H` 改尺寸）用本机真实网卡打印整棵布局树。另外 `wishroute gui --tab interfaces` 可直接停在指定视图，便于截图与自动化核对。
 
 已知限制：IPv6 路由管理尚未接入（以类型化错误拒绝）；有线 / 无线判定基于 `IfType`，蓝牙 PAN 等少数适配器可能仍显示为“有线”（可结合 `PhysicalMediumType` 进一步区分）；提权等待 UAC 期间界面会短暂阻塞。
 
