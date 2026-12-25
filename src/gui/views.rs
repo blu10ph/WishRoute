@@ -10,8 +10,9 @@ use teksilo::prelude::*;
 use teksilo::widgets::{
     Badge, Button, ButtonVariant, Card, CellContext, Column, ColumnWidth, ComboBox, Dialog,
     DialogContent, Expand, GroupBox, HStack, IconLocation, IconWidget, MessageBox,
-    MessageBoxButtons, MinSize, Padding, Repeater, ScrollArea, Spacer, StandardButton, StatusBar,
-    TabId, TabInfo, TabWidget, TableView, TextWidget, TextInput, Toggle, VStack,
+    MessageBoxButtons, MinSize, MaxSize, Padding, Repeater, ScrollArea, Shrinkable, Spacer,
+    StandardButton, StatusBar, TabId, TabInfo, TabWidget, TableView, TextWidget, TextInput, Toggle,
+    VStack,
 };
 
 use super::{error_text, report_text, HistoryEntry, RuleRowData, LOCALES};
@@ -102,6 +103,49 @@ fn refresh_action(shared: &SharedUi) {
     shared.set_status(tr!(gui_status_refreshed()).resolve_now(), TextRole::Secondary);
 }
 
+/// 页签内容允许被压缩到的最小宽度：再窄就横向滚动而不是压变形。
+const PAGE_MIN_WIDTH: f32 = 420.0;
+
+/// 页签内容的固有宽度上限（见 [`page_content`]）。
+///
+/// 取 588 是算出来的：`TabWidget` 面板 = 588 + 面板内边距 40 = 628，
+/// 加上左侧导航 132 + 间距 20 = 780，最窄的 `min_size(1000, 620)` 窗口
+/// 在 125% 缩放下仍有 800 的逻辑宽度，装得下。
+const PAGE_CONTENT_WIDTH: f32 = 588.0;
+
+/// 接口名一列的最大宽度（超出显示省略号，窗口更窄时优先压缩这一列）。
+const INTERFACE_NAME_WIDTH: f32 = 260.0;
+
+/// 接口名单列最少保留的宽度（再窄就没法认出是哪块网卡了）。
+const INTERFACE_NAME_MIN_WIDTH: f32 = 120.0;
+
+/// 接口列表一行的最大宽度。
+///
+/// 为什么要显式夹紧：`TabWidget` 的内容面板用 `Expand::new().respect_intrinsic()`
+/// （teksilo 0.32.1 `tab_widget.rs:1519`），`Expand` 上报 `shrink = 0`，所以窗口
+/// 给不出足够宽度时它**不会**被压缩——页面固有宽度是多少，面板就是多少，
+/// 超出的部分直接把右侧的「设为默认」按钮推到窗口外（用户看到的“按钮不见了”）。
+/// 既然压缩传不下去，就只能从源头把固有宽度压到“最小窗口也装得下”：
+/// 页签上限 [`PAGE_CONTENT_WIDTH`] 减去卡片内边距 32 与行内边距 10，行宽取 540。
+/// 明细行不再单独限宽：超出行宽自动换行。
+pub(crate) const INTERFACE_ROW_WIDTH: f32 = 540.0;
+
+/// 页签内容的宽度兜底。
+///
+/// teksilo 的堆栈默认“刚性”：子节点把自己的固有宽度上报为下限，容器宁可溢出
+/// 也不压缩。`TabWidget` 的内容面板又是 `Expand::respect_intrinsic()`（`shrink = 0`），
+/// 所以窗口变窄时压缩传不到页面里——页面固有宽度是多少，面板就是多少，
+/// 超出的部分直接被窗口右边缘裁掉（设置页的说明文字、接口行右侧的按钮都中招）。
+/// 这里给页签内容一个固有宽度上限：更宽的空间留给卡片自己铺，超长的文字换行。
+fn page_content(widget: Box<dyn Widget>) -> Box<dyn Widget> {
+    Box::new(
+        Shrinkable::new()
+            .shrink(1.0)
+            .min_width(PAGE_MIN_WIDTH)
+            .child(MaxSize::width(PAGE_CONTENT_WIDTH).child(widget)),
+    )
+}
+
 /// 窗口根部：左侧导航（四个视图）+ 底部全局状态栏。
 pub(crate) fn build_root(shared: &SharedUi) -> Box<dyn Widget> {
     let tabs = TabWidget::new(shared.selected_tab.clone())
@@ -113,7 +157,7 @@ pub(crate) fn build_root(shared: &SharedUi) -> Box<dyn Widget> {
                 .icon(|| IconWidget::from_svg(SVG_DASHBOARD).icon_size(16.0)),
             {
                 let shared = shared.clone();
-                move |_| view_overview(&shared)
+                move |_| page_content(view_overview(&shared))
             },
         )
         .static_tab_factory_with_id(
@@ -123,7 +167,7 @@ pub(crate) fn build_root(shared: &SharedUi) -> Box<dyn Widget> {
                 .icon(|| IconWidget::from_svg(SVG_NETWORK).icon_size(16.0)),
             {
                 let shared = shared.clone();
-                move |_| view_interfaces(&shared)
+                move |_| page_content(view_interfaces(&shared))
             },
         )
         .static_tab_factory_with_id(
@@ -133,7 +177,7 @@ pub(crate) fn build_root(shared: &SharedUi) -> Box<dyn Widget> {
                 .icon(|| IconWidget::from_svg(SVG_LIST).icon_size(16.0)),
             {
                 let shared = shared.clone();
-                move |_| view_rules(&shared)
+                move |_| page_content(view_rules(&shared))
             },
         )
         .static_tab_factory_with_id(
@@ -143,7 +187,7 @@ pub(crate) fn build_root(shared: &SharedUi) -> Box<dyn Widget> {
                 .icon(|| IconWidget::from_svg(SVG_SETTINGS).icon_size(16.0)),
             {
                 let shared = shared.clone();
-                move |_| view_settings(&shared)
+                move |_| page_content(view_settings(&shared))
             },
         );
 
@@ -346,14 +390,18 @@ fn view_interfaces(shared: &SharedUi) -> Box<dyn Widget> {
                     ),
             )
             .child(
-                Expand::vertical().child(
-                    Card::new().content(Padding::uniform(6.0).child(ScrollArea::new().child(
-                        Repeater::new(shared.interfaces_model.clone(), {
+                Expand::vertical().child(Card::new().content(
+                    // Card 内的容器也要显式声明“吃掉剩余高度”：ScrollArea 在
+                    // 收到“高度未定”的提议时会退回固定的 200px 视口，
+                    // 于是面板再高，列表也只有 200px。
+                    Expand::vertical().child(ScrollArea::new().child(Repeater::new(
+                        shared.interfaces_model.clone(),
+                        {
                             let shared = shared.clone();
                             move |info: &InterfaceInfo| interface_row(&shared, info)
-                        }),
+                        },
                     ))),
-                ),
+                )),
             )
             .child(
                 TextWidget::new(lit!(""))
@@ -433,33 +481,6 @@ fn interface_row(shared: &SharedUi, info: &InterfaceInfo) -> Box<dyn Widget> {
         None
     };
 
-    // 明细行：网络名（Wi‑Fi 的 SSID）→ 网关 → ifIndex → 速率 → 硬件描述 → 地址。
-    let mut detail: Vec<String> = Vec::new();
-    if let Some(network) = &info.network_name {
-        detail.push(format!("{}: {network}", tr!(gui_iface_network()).resolve_now()));
-    }
-    if let Some(gw) = &info.gateway {
-        detail.push(format!(
-            "{} {gw}",
-            tr!(gui_iface_gateway()).resolve_now()
-        ));
-    } else {
-        detail.push(tr!(gui_iface_blocked_no_gateway()).resolve_now());
-    }
-    detail.push(format!("ifIndex {}", info.index));
-    if let Some(speed) = info.link_speed_mbps {
-        detail.push(format!("{speed} Mbps"));
-    }
-    if let Some(desc) = &info.description {
-        let short: String = desc.chars().take(46).collect();
-        detail.push(short);
-    }
-    let addresses = ipv4_first(&info.addresses);
-    if !addresses.is_empty() {
-        detail.push(addresses);
-    }
-    let detail_line = detail.join("   ·   ");
-
     // 可点性与后端写路径共用同一判定：链路就绪 + 有 IPv4 网关。
     let settable = info.can_host_default() && !info.is_default;
     let blocked_reason = if info.is_default {
@@ -469,6 +490,35 @@ fn interface_row(shared: &SharedUi, info: &InterfaceInfo) -> Box<dyn Widget> {
             .map(block_reason_text)
             .unwrap_or_default()
     };
+
+    // 明细行：不可点的原因 → 网络名（Wi‑Fi 的 SSID）→ 网关 → ifIndex → 速率
+    // → 硬件描述 → 地址。宽度不够时整行自动换行，不再横向裁掉。
+    let mut detail: Vec<String> = Vec::new();
+    if !blocked_reason.is_empty() {
+        detail.push(blocked_reason);
+    }
+    if let Some(network) = &info.network_name {
+        detail.push(format!("{}: {network}", tr!(gui_iface_network()).resolve_now()));
+    }
+    if let Some(gw) = &info.gateway {
+        detail.push(format!(
+            "{} {gw}",
+            tr!(gui_iface_gateway()).resolve_now()
+        ));
+    }
+    detail.push(format!("ifIndex {}", info.index));
+    if let Some(speed) = info.link_speed_mbps {
+        detail.push(format!("{speed} Mbps"));
+    }
+    if let Some(desc) = &info.description {
+        detail.push(desc.clone());
+    }
+    let addresses = ipv4_first(&info.addresses);
+    if !addresses.is_empty() {
+        detail.push(addresses);
+    }
+    let detail_line = detail.join("   ·   ");
+
     let button_label = if info.is_default {
         tr!(gui_iface_current_default()).resolve_now()
     } else {
@@ -479,38 +529,37 @@ fn interface_row(shared: &SharedUi, info: &InterfaceInfo) -> Box<dyn Widget> {
         .enabled(Signal::new(settable))
         .on_activate_fn(set_default_handler(shared, info.name.clone()));
 
-    Box::new(MinSize::new(0.0, 56.0).child(Padding::uniform(5.0).child(
-        VStack::new()
-            .spacing(2.0)
-            .child(
-                HStack::new()
-                    .spacing(10.0)
+    Box::new(
+        MinSize::new(0.0, 48.0).child(MaxSize::width(INTERFACE_ROW_WIDTH).child(
+            Padding::uniform(5.0).child(
+                VStack::new()
+                    .spacing(3.0)
                     .child(
-                        MinSize::new(200.0, 0.0).child(
-                            TextWidget::new(lit!(info.name.clone()))
-                                .style(TextStyleRole::BodyBold)
-                                .single_line(),
-                        ),
+                        HStack::new()
+                            .spacing(8.0)
+                            // 宽度不够时先压缩名称列（省略号），保住徽章和按钮。
+                            .child(Shrinkable::new().shrink(1.0).min_width(INTERFACE_NAME_MIN_WIDTH).child(
+                                MaxSize::width(INTERFACE_NAME_WIDTH).child(
+                                    TextWidget::new(lit!(info.name.clone()))
+                                        .style(TextStyleRole::BodyBold)
+                                        .single_line(),
+                                ),
+                            ))
+                            .child(kind_badge)
+                            .child(state_badge)
+                            .child_opt(default_badge)
+                            .child(Spacer::new())
+                            .child(set_default_btn),
                     )
-                    .child(kind_badge)
-                    .child(state_badge)
-                    .child_opt(default_badge)
-                    .child(Spacer::new())
+                    // 不用 single_line：默认是 Wrap，宽度不够就折行，信息不会被裁掉。
                     .child(
-                        TextWidget::new(lit!(blocked_reason.clone()))
+                        TextWidget::new(lit!(detail_line))
                             .style(TextStyleRole::Small)
-                            .color(TextRole::Secondary)
-                            .single_line(),
-                    )
-                    .child(set_default_btn),
-            )
-            .child(
-                TextWidget::new(lit!(detail_line))
-                    .style(TextStyleRole::Small)
-                    .color(TextRole::Secondary)
-                    .single_line(),
+                            .color(TextRole::Secondary),
+                    ),
             ),
-    )))
+        )),
+    )
 }
 
 /// “设为默认”按钮处理器：生成 `SetDefaultInterface` 计划并经提权 Broker 执行。
@@ -1001,6 +1050,21 @@ fn add_rule_apply(shared: &SharedUi, ctx: &mut EventContext) {
 
 // ---- 设置 ----
 
+/// 设置项右侧的说明文字。
+///
+/// 必须限宽：`GroupBox` 会把子节点的固有宽度当作自己的下限，长说明（700px 以上）
+/// 会把整页顶到窗口外；限宽后文字自己折行。
+fn secondary_desc(text: impl Into<LocalizedString>) -> Box<dyn Widget> {
+    Box::new(MaxSize::width(SETTING_DESC_WIDTH).child(
+        TextWidget::new(text)
+            .style(TextStyleRole::Small)
+            .color(TextRole::Secondary),
+    ))
+}
+
+/// 设置项说明文字的列宽。
+const SETTING_DESC_WIDTH: f32 = 300.0;
+
 fn view_settings(shared: &SharedUi) -> Box<dyn Widget> {
     let platform = shared.service.capabilities().platform.clone();
     let language_box = ComboBox::new(LOCALES, shared.lang_selected.clone())
@@ -1023,11 +1087,7 @@ fn view_settings(shared: &SharedUi) -> Box<dyn Widget> {
                         .spacing(10.0)
                         .child(language_box)
                         .child(Spacer::new())
-                        .child(
-                            TextWidget::new(tr!(gui_settings_language_desc()))
-                                .style(TextStyleRole::Small)
-                                .color(TextRole::Secondary),
-                        ),
+                        .child(secondary_desc(tr!(gui_settings_language_desc()))),
                 ),
             )
             .child(
@@ -1040,11 +1100,7 @@ fn view_settings(shared: &SharedUi) -> Box<dyn Widget> {
                         )
                         .child(TextWidget::new(tr!(gui_settings_auto_refresh())))
                         .child(Spacer::new())
-                        .child(
-                            TextWidget::new(tr!(gui_settings_auto_refresh_desc()))
-                                .style(TextStyleRole::Small)
-                                .color(TextRole::Secondary),
-                        ),
+                        .child(secondary_desc(tr!(gui_settings_auto_refresh_desc()))),
                 ),
             )
             .child(

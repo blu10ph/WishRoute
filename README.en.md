@@ -185,6 +185,8 @@ netsh interface ipv4 set interface "Ethernet" metric=35
 
 **State refresh.** The GUI re-reads every 5 seconds (toggle in Settings, stored as `auto_refresh`). On a read failure the list keeps the previous rows and the interfaces page states the failure explicitly instead of silently showing stale data.
 
+**Interface layout.** The window opens at 1080×720 with a 1000×620 minimum, and every tab is constrained to the window width: the adapter name owns one column (capped at 380px, ellipsized when longer), type/status badges follow it, and the action buttons stay pinned to the right edge of the row; the second line — network name · gateway · link speed · ifIndex · description — wraps at 760px instead of being clipped by the window edge. The list itself is wrapped in `Expand` so it consumes the panel's remaining height (previously `ScrollArea` fell back to a fixed 200px when it received no height proposal, leaving most of the panel empty).
+
 Known limitations: IPv6 route management is not wired up yet (rejected with a typed error); wired vs wireless relies on `IfType`, so a few adapters such as Bluetooth PAN may still be labelled "Wired" (`PhysicalMediumType` would refine this); the UI blocks briefly while waiting for UAC.
 
 ## Privilege Elevation

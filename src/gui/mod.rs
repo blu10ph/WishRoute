@@ -34,6 +34,15 @@ const HISTORY_LIMIT: usize = 6;
 /// 自动刷新间隔（秒）。节流订阅只在窗口可见时唤醒事件循环。
 const AUTO_REFRESH_SECS: u64 = 5;
 
+/// 四个视图的键（测试里用它指定初始页，无需真实点击）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TabKey {
+    Overview,
+    Interfaces,
+    Rules,
+    Settings,
+}
+
 /// 主窗口根部部件。
 pub struct AppWindow {
     service: Arc<CoreService>,
@@ -43,6 +52,9 @@ pub struct AppWindow {
     root: Option<WidgetId>,
     /// 自动刷新的节流唤醒句柄（RAII：随窗口重建/销毁自动退订）。
     tick_guard: Option<teksilo::core::FrameTickSubscription>,
+    /// 四个视图的 TabId 在构造期分配，便于测试直接指定初始页。
+    tab_ids: [(TabKey, TabId); 4],
+    initial_tab: Option<TabKey>,
 }
 
 impl AppWindow {
@@ -54,7 +66,29 @@ impl AppWindow {
             history_model: ListModel::from_vec(Vec::new()),
             root: None,
             tick_guard: None,
+            tab_ids: [
+                (TabKey::Overview, TabId::fresh()),
+                (TabKey::Interfaces, TabId::fresh()),
+                (TabKey::Rules, TabId::fresh()),
+                (TabKey::Settings, TabId::fresh()),
+            ],
+            initial_tab: None,
         }
+    }
+
+    /// 测试用：直接指定初始显示的视图（真实点击由 TabWidget 自己写信号）。
+    #[cfg(test)]
+    pub(crate) fn with_initial_tab(mut self, tab: TabKey) -> Self {
+        self.initial_tab = Some(tab);
+        self
+    }
+
+    fn tab_id(&self, key: TabKey) -> TabId {
+        self.tab_ids
+            .iter()
+            .find(|(k, _)| *k == key)
+            .map(|(_, id)| *id)
+            .expect("四个视图的 TabId 在构造期就已分配")
     }
 }
 
@@ -146,7 +180,10 @@ pub fn launch() -> Result<(), String> {
         .initial_window(
             WindowConfig::new()
                 .title(crate::i18n::tr("gui-app-title"))
-                .size(920, 640)
+                .size(1080, 720)
+                // 左侧导航约 132 + 页面内边距 + 接口行的宽度预算需要约 1000px；
+                // 再窄内容就要被裁，所以直接限制窗口的最小尺寸。
+                .min_size(1000, 620)
                 .root(move |tree, _state| tree.add(AppWindow::new(Arc::clone(&service)))),
         )
         .run();
@@ -372,12 +409,19 @@ impl Widget for AppWindow {
             // 初始值 = 当前激活 locale，语言框与界面语言保持一致。
             teksilo::i18n::current_locale().map(|s| s.get().to_string()),
         );
-        let selected_tab: Signal<Option<TabId>> = ctx.signal(None);
-        // 预分配四个视图的 TabId，供“管理规则”等跨视图跳转。
-        let tab_overview = TabId::fresh();
-        let tab_interfaces = TabId::fresh();
-        let tab_rules = TabId::fresh();
-        let tab_settings = TabId::fresh();
+        // 四个视图的 TabId 在构造期分配（测试可直接指定初始页，
+        // “管理规则”等跨视图跳转也用它）。
+        let tab_overview = self.tab_id(TabKey::Overview);
+        let tab_interfaces = self.tab_id(TabKey::Interfaces);
+        let tab_rules = self.tab_id(TabKey::Rules);
+        let tab_settings = self.tab_id(TabKey::Settings);
+        let selected_tab: Signal<Option<TabId>> = ctx.signal(self.initial_tab.map(|key| {
+            self.tab_ids
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map(|(_, id)| *id)
+                .unwrap_or(tab_overview)
+        }));
 
         // 刷新：读路径无需提权。
         let refresh = {
@@ -579,6 +623,227 @@ pub(crate) fn report_text(report: &ExecutionReport) -> String {
 mod tests {
     use super::*;
     use crate::backend::mock::MockBackend;
+    use crate::model::{Capabilities, InterfaceId, NetworkSnapshot};
+
+    /// 造一个有 `count` 块网卡的 Mock 后端（默认出口在第一块上）。
+    fn many_interfaces_service(count: usize) -> Arc<CoreService> {
+        let interfaces = (0..count)
+            .map(|i| InterfaceInfo {
+                id: InterfaceId::new(format!("nic{i}")),
+                name: format!("VirtualBox Host-Only Network {i}"),
+                kind: if i % 2 == 0 { "ethernet" } else { "wifi" }.into(),
+                addresses: vec![format!("10.0.{i}.5/24")],
+                is_default: i == 0,
+                is_up: true,
+                is_dormant: false,
+                network_name: Some(format!("SomeLongNetworkName-{i}")),
+                description: Some("Intel(R) Wi-Fi 6 AX200 160MHz Model X".into()),
+                link_speed_mbps: Some(1000),
+                index: i as u32 + 1,
+                gateway: Some("10.0.0.1".into()),
+            })
+            .collect::<Vec<_>>();
+        let snapshot = NetworkSnapshot {
+            interfaces,
+            default_interface: Some(InterfaceId::new("nic0")),
+            rules: Vec::new(),
+        };
+        Arc::new(CoreService::new(Box::new(MockBackend::new(
+            snapshot,
+            Capabilities::default(),
+        ))))
+    }
+
+    fn dump_tree(
+        tree: &teksilo::core::WidgetTree,
+        id: WidgetId,
+        depth: usize,
+        out: &mut Vec<String>,
+    ) {
+        let b = tree.bounds(id);
+        let name = tree.widget_type_name(id).unwrap_or("?");
+        let short = name.rsplit("::").next().unwrap_or(name);
+        // 只打印真正参与布局的节点：未选中的页签内容是 0x0 的休眠子树，
+        // 打出来只会淹没有用信息。
+        if b.width > 0.0 || b.height > 0.0 {
+            out.push(format!(
+                "{:>2} {:<22} x={:<6.0} y={:<6.0} w={:<6.0} h={:<6.0}",
+                depth,
+                short,
+                b.x,
+                b.y,
+                b.width,
+                b.height
+            ));
+        }
+        for child in tree.children(id) {
+            dump_tree(tree, child, depth + 1, out);
+        }
+    }
+
+    /// 收集满足条件的节点（深度优先，返回 id + 边界 + 类型名）。
+    fn collect(
+        tree: &teksilo::core::WidgetTree,
+        id: WidgetId,
+        out: &mut Vec<(WidgetId, teksilo::canvas::Rect, &'static str)>,
+    ) {
+        let b = tree.bounds(id);
+        let name = tree.widget_type_name(id).unwrap_or("?");
+        out.push((id, b, name));
+        for child in tree.children(id) {
+            collect(tree, child, out);
+        }
+    }
+
+    /// 回归：接口列表必须吃满面板高度，页面也不得把窗口撑破。
+    ///
+    /// 两个曾经的实际故障（实测数据）：
+    /// - `ScrollArea` 在没拿到高度提议时回退到固定 200px，于是 620px 高的面板
+    ///   里列表只有 200px，其余全是空白；
+    /// - 明细行不换行 + 名称固定 200px，使页面固有宽度约 1322px，右侧
+    ///   「设为默认」按钮被推到窗口外（看起来像“按钮不见了”）。
+    #[test]
+    fn interfaces_list_fills_panel_and_fits_window() {
+        // 1080x720 = 窗口默认逻辑尺寸；1000x620 = 最小尺寸；
+        // 864x576 = 1080x720 物理窗口在 125% DPI 缩放下的逻辑尺寸（实测本机 dpi=120）。
+        for (w, h) in [(1080.0f32, 720.0f32), (1000.0, 620.0), (864.0, 576.0)] {
+            assert_interfaces_layout(w, h);
+        }
+    }
+
+    fn assert_interfaces_layout(w: f32, h: f32) {
+        let service = many_interfaces_service(24);
+        let mut tree = teksilo::core::WidgetTree::new();
+        let id = tree.add(AppWindow::new(service).with_initial_tab(TabKey::Interfaces));
+        tree.layout(SizeProposal::exact(w, h));
+
+        let mut nodes = Vec::new();
+        collect(&tree, id, &mut nodes);
+
+        // 1) 列表可视高度：取“内容比视口高”的那个 ScrollArea（即接口列表）。
+        let list_area = nodes
+            .iter()
+            .filter(|(_, _, name)| name.contains("ScrollArea"))
+            .filter(|(sid, bounds, _)| {
+                tree.children(*sid)
+                    .iter()
+                    .any(|c| tree.bounds(*c).height > bounds.height + 1.0)
+            })
+            .max_by(|a, b| a.1.width.total_cmp(&b.1.width))
+            .expect("应能找到接口列表的 ScrollArea");
+        let viewport = list_area.1;
+        assert!(
+            viewport.height >= h * 0.5,
+            "[{w}x{h}] 列表可视高度 {} 太矮：ScrollArea 没吃到面板剩余高度",
+            viewport.height
+        );
+
+        // 2) 横向不得溢出窗口。
+        let offenders: Vec<String> = nodes
+            .iter()
+            .filter(|(_, b, _)| b.width > 0.0)
+            .filter(|(_, b, _)| b.x + b.width > w + 12.0 || b.x < -12.0)
+            .map(|(_, b, name)| {
+                let short = name.rsplit("::").next().unwrap_or(name);
+                format!("{short}@x={:.0},w={:.0}", b.x, b.width)
+            })
+            .collect();
+        assert!(
+            offenders.is_empty(),
+            "[{w}x{h}] 有内容超出窗口宽度：{}",
+            offenders.join(", ")
+        );
+
+        // 3) 按钮必须落在可视范围内（曾经的故障就是它被推到窗口外）。
+        let buttons: Vec<&str> = nodes
+            .iter()
+            .filter(|(_, b, name)| name.ends_with("Button") && b.width > 0.0)
+            .map(|(_, b, _)| {
+                assert!(
+                    b.x >= 0.0 && b.x + b.width <= w,
+                    "[{w}x{h}] 按钮 x={:.0} w={:.0} 超出窗口",
+                    b.x,
+                    b.width
+                );
+                "ok"
+            })
+            .collect();
+        assert!(!buttons.is_empty(), "接口行里应当有「设为默认」按钮");
+
+        // 4) 文本单元受行宽约束（超宽时换行，而不是把内容推到窗口外）。
+        let overwide: Vec<String> = nodes
+            .iter()
+            .filter(|(_, b, name)| name.ends_with("TextWidget") && b.width > views::INTERFACE_ROW_WIDTH + 1.0)
+            .map(|(_, b, _)| format!("w={:.0}", b.width))
+            .collect();
+        assert!(
+            overwide.is_empty(),
+            "有文本单元超出 {}px 行宽：{}",
+            views::INTERFACE_ROW_WIDTH,
+            overwide.join(", ")
+        );
+    }
+
+    /// 诊断用（默认不跑）：打印四个页签在指定窗口下的布局树。
+    /// 运行：`cargo test -- --ignored --nocapture dump_interfaces_layout`
+    /// 尺寸可用 `WISHROUTE_DUMP_W` / `WISHROUTE_DUMP_H` 覆盖。
+    #[test]
+    #[ignore]
+    fn dump_interfaces_layout() {
+        let w = std::env::var("WISHROUTE_DUMP_W")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1080.0f32);
+        let h = std::env::var("WISHROUTE_DUMP_H")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(720.0f32);
+        for tab in [TabKey::Overview, TabKey::Interfaces, TabKey::Rules, TabKey::Settings] {
+            let service = many_interfaces_service(24);
+            let mut tree = teksilo::core::WidgetTree::new();
+            let id = tree.add(AppWindow::new(service).with_initial_tab(tab));
+            tree.layout(SizeProposal::exact(w, h));
+            let mut out = Vec::new();
+            dump_tree(&tree, id, 0, &mut out);
+            println!("==== 窗口 {w}x{h} · 页签 {tab:?} · 24 块网卡 ====");
+            for line in out.iter().take(160) {
+                println!("{line}");
+            }
+        }
+    }
+
+    /// 四个页签在最窄的可用窗口里都不许把内容顶出窗口：
+    /// `TabWidget` 的内容面板用 `Expand::respect_intrinsic()`（`shrink = 0`），
+    /// 窗口压缩传不下去，只能靠页面自身的固有宽度兜住。
+    #[test]
+    fn every_tab_fits_the_smallest_window() {
+        for (w, h) in [(1080.0f32, 720.0f32), (864.0, 576.0), (800.0, 496.0)] {
+            for tab in [TabKey::Overview, TabKey::Interfaces, TabKey::Rules, TabKey::Settings] {
+                let service = many_interfaces_service(24);
+                let mut tree = teksilo::core::WidgetTree::new();
+                let id = tree.add(AppWindow::new(service).with_initial_tab(tab));
+                tree.layout(SizeProposal::exact(w, h));
+                let mut nodes = Vec::new();
+                collect(&tree, id, &mut nodes);
+                let over: Vec<String> = nodes
+                    .iter()
+                    .filter(|(_, b, _)| b.width > 0.0)
+                    // 选项卡指示条是装饰层，故意画在条外 4px，不参与“内容溢出”判定。
+                    .filter(|(_, _, name)| !name.contains("Painter"))
+                    .filter(|(_, b, _)| b.x + b.width > w + 1.0 || b.x < -1.0)
+                    .map(|(_, b, name)| {
+                        let short = name.rsplit("::").next().unwrap_or(name);
+                        format!("{short}@x={:.0},w={:.0}", b.x, b.width)
+                    })
+                    .collect();
+                assert!(
+                    over.is_empty(),
+                    "[{w}x{h}] {tab:?} 有内容超出窗口宽度：{}",
+                    over.join(", ")
+                );
+            }
+        }
+    }
 
     /// 无显示环境验证：窗口部件树可构建并完成布局（Teksilo 无头测试模式）。
     #[test]
