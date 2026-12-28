@@ -46,6 +46,11 @@ pub(crate) struct SharedUi {
     pub(crate) interfaces_count: Signal<String>,
     pub(crate) rules_big: Signal<String>,
     pub(crate) rules_detail: Signal<String>,
+    /// 总览拓扑图的数据快照与交互状态。
+    pub(crate) topology: Signal<super::topology::TopologyData>,
+    pub(crate) topo_selected: Signal<Option<super::topology::TopoNode>>,
+    pub(crate) topo_hovered: Signal<Option<super::topology::TopoNode>>,
+    pub(crate) topo_unused_open: Signal<bool>,
     pub(crate) target_input: Signal<String>,
     pub(crate) metric_input: Signal<String>,
     pub(crate) rule_iface: Signal<Option<InterfaceInfo>>,
@@ -76,6 +81,10 @@ impl Clone for SharedUi {
             interfaces_count: self.interfaces_count.clone(),
             rules_big: self.rules_big.clone(),
             rules_detail: self.rules_detail.clone(),
+            topology: self.topology.clone(),
+            topo_selected: self.topo_selected.clone(),
+            topo_hovered: self.topo_hovered.clone(),
+            topo_unused_open: self.topo_unused_open.clone(),
             target_input: self.target_input.clone(),
             metric_input: self.metric_input.clone(),
             rule_iface: self.rule_iface.clone(),
@@ -209,8 +218,7 @@ pub(crate) fn build_root(shared: &SharedUi) -> Box<dyn Widget> {
 // ---- 总览 ----
 
 fn view_overview(shared: &SharedUi) -> Box<dyn Widget> {
-    let platform = shared.service.capabilities().platform.clone();
-    let refresh_all = {
+    let refresh_btn = {
         let shared = shared.clone();
         Button::new(tr!(gui_overview_refresh_all()))
             .icon(
@@ -225,6 +233,19 @@ fn view_overview(shared: &SharedUi) -> Box<dyn Widget> {
             shared.selected_tab.set(Some(shared.tab_rules));
         })
     };
+    // 顶栏右侧摘要：当前默认出口 + 规则计数（绑定两个信号，刷新后自动更新）。
+    let egress_label = tr!(gui_overview_card_default()).resolve_now();
+    let egress_summary = shared
+        .default_name
+        .zip(&shared.rules_detail)
+        .map(move |(name, rules)| format!("{egress_label}: {name} · {rules}"));
+    // 三列连线拓扑图（自绘部件）：左=应用来源，中=规则与默认路由，右=出口接口与默认出口。
+    let topology = super::topology::topology_widget(
+        shared.topology.clone(),
+        shared.topo_selected.clone(),
+        shared.topo_hovered.clone(),
+        shared.topo_unused_open.clone(),
+    );
 
     Box::new(Padding::uniform(20.0).child(
         VStack::new()
@@ -239,117 +260,22 @@ fn view_overview(shared: &SharedUi) -> Box<dyn Widget> {
             )
             .child(
                 HStack::new()
-                    .spacing(12.0)
-                    .child(Expand::horizontal().child(default_card(shared)))
-                    .child(Expand::horizontal().child(rules_card(shared)))
-                    .child(Expand::horizontal().child(backend_card(&platform))),
-            )
-            .child(
-                HStack::new().spacing(12.0)
+                    .spacing(10.0)
+                    .child(refresh_btn)
+                    .child(manage_rules)
+                    .child(Spacer::new())
+                    // 摘要文本要能压缩：接口名很长时以省略号收尾，不能把按钮或窗口撑破。
                     .child(
-                        MinSize::new(0.0, 180.0)
-                            .child(Expand::horizontal().child(recent_card(shared))),
-                    )
-                    .child(quick_card(vec![refresh_all, manage_rules])),
-            ),
-    ))
-}
-
-fn default_card(shared: &SharedUi) -> Card {
-    Card::new().content(Padding::uniform(14.0).child(
-        VStack::new()
-            .spacing(4.0)
-            .child(
-                TextWidget::new(tr!(gui_overview_card_default()))
-                    .style(TextStyleRole::Small)
-                    .color(TextRole::Secondary),
+                        Shrinkable::new().shrink(1.0).min_width(0.0).child(
+                            TextWidget::new(lit!(""))
+                                .style(TextStyleRole::Small)
+                                .color(TextRole::Secondary)
+                                .single_line()
+                                .text(egress_summary),
+                        ),
+                    ),
             )
-            .child(
-                TextWidget::new(lit!(""))
-                    .style(TextStyleRole::BodyBold)
-                    .text(shared.default_name.clone()),
-            )
-            .child(
-                TextWidget::new(lit!(""))
-                    .style(TextStyleRole::Small)
-                    .color(TextRole::Secondary)
-                    .text(shared.default_detail.clone()),
-            ),
-    ))
-}
-
-fn rules_card(shared: &SharedUi) -> Card {
-    Card::new().content(Padding::uniform(14.0).child(
-        VStack::new()
-            .spacing(4.0)
-            .child(
-                TextWidget::new(tr!(gui_overview_card_rules()))
-                    .style(TextStyleRole::Small)
-                    .color(TextRole::Secondary),
-            )
-            .child(
-                TextWidget::new(lit!(""))
-                    .style(TextStyleRole::BodyBold)
-                    .text(shared.rules_big.clone()),
-            )
-            .child(
-                TextWidget::new(lit!(""))
-                    .style(TextStyleRole::Small)
-                    .color(TextRole::Secondary)
-                    .text(shared.rules_detail.clone()),
-            ),
-    ))
-}
-
-fn backend_card(platform: &str) -> Card {
-    Card::new().content(Padding::uniform(14.0).child(
-        VStack::new()
-            .spacing(4.0)
-            .child(
-                TextWidget::new(tr!(gui_overview_card_backend()))
-                    .style(TextStyleRole::Small)
-                    .color(TextRole::Secondary),
-            )
-            .child(TextWidget::new(lit!(platform)).style(TextStyleRole::BodyBold)),
-    ))
-}
-
-fn recent_card(shared: &SharedUi) -> Card {
-    Card::new().content(Padding::uniform(8.0).child(
-        ScrollArea::new().child(Repeater::new(
-            shared.history_model.clone(),
-            |entry: &HistoryEntry| history_row(entry),
-        )),
-    ))
-}
-
-fn quick_card(buttons: Vec<Button>) -> Card {
-    let mut stack = VStack::new().spacing(8.0);
-    for button in buttons {
-        stack = stack.child(button);
-    }
-    Card::new().content(Padding::uniform(14.0).child(stack))
-}
-
-fn history_row(entry: &HistoryEntry) -> Box<dyn Widget> {
-    let (label, role) = match entry.role {
-        TextRole::Success => (tr!(gui_hist_success()).resolve_now(), TextRole::Success),
-        TextRole::Error => (tr!(gui_hist_failure()).resolve_now(), TextRole::Error),
-        _ => (tr!(gui_hist_info()).resolve_now(), TextRole::Secondary),
-    };
-    Box::new(Padding::uniform(4.0).child(
-        HStack::new()
-            .spacing(8.0)
-            .child(
-                Badge::new(lit!(label))
-                    .background(SurfaceRole::Sunken)
-                    .text_role(role),
-            )
-            .child(
-                TextWidget::new(lit!(entry.text.clone()))
-                    .style(TextStyleRole::Small)
-                    .single_line(),
-            ),
+            .child(Expand::vertical().child(ScrollArea::new().child(topology))),
     ))
 }
 

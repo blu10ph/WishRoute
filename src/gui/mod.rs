@@ -4,7 +4,10 @@
 //! - 单窗口 + 左侧导航（纵向 `TabWidget`）：总览 / 网络接口 / 路由规则 / 设置，
 //!   每个视图单一职能，避免功能全部平铺在一屏。
 //! - 全局状态栏在窗口底部；添加规则走模态对话框，删除规则带确认框。
-//! - 总览页提供默认出口 / 规则摘要卡片与最近操作历史（保留最近 [`HISTORY_LIMIT`] 条）。
+//! - 总览页是路由拓扑图（`topology` 模块自绘）：左列应用来源 → 中列规则与
+//!   底部默认路由 → 右列出口接口与底部默认出口 / 未使用的接口，顶部摘要条
+//!   显示默认出口与规则计数。最近操作历史仍写入 `history_model`（最多
+//!   [`HISTORY_LIMIT`] 条），目前不在总览页展示。
 //!
 //! i18n（设计文档 §6.3）：翻译资源组 `teksilo-i18n` 编译期键校验，
 //! 运行时经 `I18nManager` 按 locale 解析，支持运行时切换并持久化到配置文件。
@@ -21,8 +24,10 @@ use crate::error::BackendError;
 use crate::model::{ExecutionReport, InterfaceInfo, StepStatus, Target};
 use crate::CoreService;
 
+mod topology;
 mod views;
 
+use topology::{TopoNode, TopologyData};
 use views::SharedUi;
 
 /// 支持的界面语言（与 CLI `--lang` 一致）。
@@ -233,6 +238,7 @@ fn refresh_state(
     status_role: &Signal<TextRole>,
     iface_cache: &std::cell::RefCell<Vec<InterfaceInfo>>,
     rule_cache: &std::cell::RefCell<Vec<RuleRowData>>,
+    topology: &Signal<TopologyData>,
 ) {
     match service.inspect() {
         Ok(snapshot) => {
@@ -296,6 +302,13 @@ fn refresh_state(
                 *rule_cache.borrow_mut() = rows.clone();
                 rules_model.replace_all(rows.clone());
             }
+
+            // 总览拓扑图的数据快照：内容不变时不写信号，避免每 5 秒重排一次。
+            topology.set_if_changed(TopologyData {
+                rules: rows.clone(),
+                interfaces: interfaces.clone(),
+                default_interface: snapshot.default_interface.clone(),
+            });
 
             // ---- 总览页：默认出口卡片 ----
             let default_info = snapshot
@@ -430,6 +443,12 @@ impl Widget for AppWindow {
                 .unwrap_or(tab_overview)
         }));
 
+        // 总览拓扑图：数据快照 + 选中 / 悬停 / 未使用接口折叠状态。
+        let topology: Signal<TopologyData> = ctx.signal(TopologyData::default());
+        let topo_selected: Signal<Option<TopoNode>> = ctx.signal(None);
+        let topo_hovered: Signal<Option<TopoNode>> = ctx.signal(None);
+        let topo_unused_open: Signal<bool> = ctx.signal(true);
+
         // 刷新：读路径无需提权。
         let refresh = {
             let service = Arc::clone(&self.service);
@@ -452,6 +471,7 @@ impl Widget for AppWindow {
                 Rc::new(std::cell::RefCell::new(Vec::new()));
             let rule_cache: Rc<std::cell::RefCell<Vec<RuleRowData>>> =
                 Rc::new(std::cell::RefCell::new(Vec::new()));
+            let topology = topology.clone();
             Rc::new(move || {
                 refresh_state(
                     &service,
@@ -471,6 +491,7 @@ impl Widget for AppWindow {
                     &status_role,
                     &iface_cache,
                     &rule_cache,
+                    &topology,
                 );
             }) as Rc<dyn Fn()>
         };
@@ -514,6 +535,10 @@ impl Widget for AppWindow {
             interfaces_count,
             rules_big,
             rules_detail,
+            topology,
+            topo_selected,
+            topo_hovered,
+            topo_unused_open,
             target_input,
             metric_input,
             rule_iface,
