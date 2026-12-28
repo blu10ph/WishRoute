@@ -1,6 +1,6 @@
 [package]
 name = "wishroute"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2024"
 description = "随心路由 · 跨平台网络接口策略管理器"
 
