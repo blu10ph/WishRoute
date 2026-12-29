@@ -12,6 +12,7 @@
 //! - `can_use_policy_rule` 保持 false：Windows 没有策略规则表，
 //!   目标绑定通过显式静态路由实现。
 
+use std::collections::HashSet;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
@@ -29,6 +30,20 @@ use crate::model::{
 const VERIFY_TRIES: usize = 3;
 const VERIFY_DELAY_MS: u64 = 200;
 
+/// 有资格承接默认出口的接口 ifIndex 集合（链路就绪 / 就绪中 + 有 IPv4 网关）。
+///
+/// 路由表里可能残留已断开接口的 0.0.0.0/0（例如静态配置或之前固定过跃点数），
+/// 只按有效跃点数选路会把断开的网卡误判成默认出口。展示、验证与切换规划必须
+/// 共用这一资格集合，与 `InterfaceInfo::can_host_default` 保持同一口径。
+fn eligible_default_indices(snapshot: &NetworkSnapshot) -> HashSet<u32> {
+    snapshot
+        .interfaces
+        .iter()
+        .filter(|i| i.can_host_default())
+        .map(|i| i.index)
+        .collect()
+}
+
 /// Windows 平台后端。
 #[derive(Debug, Default)]
 pub struct WindowsBackend;
@@ -41,6 +56,7 @@ impl WindowsBackend {
     /// 当前快照（接口 + 管理的目标路由）。
     ///
     /// 默认出口以**路由表的有效跃点数**为准覆盖只读自检的接口跃点数回退推断，
+    /// 且只在有资格承接默认出口的接口（链路就绪 / 就绪中 + 有 IPv4 网关）中竞争，
     /// 保证“界面显示 / 按钮可用性 / 写路径验证”三处使用同一口径。
     fn snapshot(&self) -> Result<NetworkSnapshot, BackendError> {
         let mut snapshot = self_inspect::inspect_windows()?;
@@ -63,14 +79,15 @@ impl WindowsBackend {
             })
             .collect::<Vec<TargetRule>>();
 
+        let eligible = eligible_default_indices(&snapshot);
         let default_indices: Vec<u32> = table
             .iter()
-            .filter(|r| wr::is_default_row(r))
+            .filter(|r| wr::is_default_row(r) && eligible.contains(&r.InterfaceIndex))
             .map(|r| r.InterfaceIndex)
             .collect();
         if !default_indices.is_empty() {
             let metrics = wr::interface_metrics(&default_indices);
-            if let Some(best) = wr::best_default_row(&table, &metrics) {
+            if let Some(best) = wr::best_default_row(&table, &metrics, &eligible) {
                 let index = table[best].InterfaceIndex;
                 // 按 ifIndex 打标（而非名字），友好名重复时不会误标多行。
                 for iface in snapshot.interfaces.iter_mut() {
@@ -101,17 +118,19 @@ impl WindowsBackend {
         Ok((info.index, gateway))
     }
 
-    /// 验证有效跃点数最优的默认路由是否指向 `if_index`。
+    /// 验证有效跃点数最优的默认路由是否指向 `if_index`（断开的接口不算候选）。
     fn verify_default_points_to(&self, if_index: u32) -> Result<(), String> {
+        let snapshot = self_inspect::inspect_windows().map_err(|err| err.to_string())?;
+        let eligible = eligible_default_indices(&snapshot);
         let table = wr::get_forward_table().map_err(|err| err.to_string())?;
         let indices: Vec<u32> = table
             .iter()
-            .filter(|r| wr::is_default_row(r))
+            .filter(|r| wr::is_default_row(r) && eligible.contains(&r.InterfaceIndex))
             .map(|r| r.InterfaceIndex)
             .collect();
         let metrics = wr::interface_metrics(&indices);
-        let Some(best) = wr::best_default_row(&table, &metrics) else {
-            return Err("变更后系统里没有任何 IPv4 默认路由".into());
+        let Some(best) = wr::best_default_row(&table, &metrics, &eligible) else {
+            return Err("变更后系统里没有任何可用的 IPv4 默认路由".into());
         };
         let row = table[best];
         if row.InterfaceIndex == if_index {
@@ -306,11 +325,19 @@ impl WindowsBackend {
         };
         let index = info.index;
         if !info.can_host_default() {
-            let state = if info.is_dormant { "链路正在就绪" } else { "链路未就绪" };
+            let mut reasons: Vec<&str> = Vec::new();
+            if !(info.is_up || info.is_dormant) {
+                reasons.push("链路未就绪");
+            } else if info.is_dormant && !info.is_up {
+                reasons.push("链路正在就绪");
+            }
+            if info.gateway.is_none() {
+                reasons.push("无 IPv4 网关");
+            }
             return StepOutcome::FailedNoChange(format!(
-                "接口 {}（ifIndex {index}）{state}、IPv4 网关为 {}，无法承接默认出口",
+                "接口 {}（ifIndex {index}）{}，无法承接默认出口",
                 info.name,
-                info.gateway.clone().unwrap_or_else(|| "空".into())
+                reasons.join("、")
             ));
         }
         let Some(gw) = info
@@ -324,14 +351,16 @@ impl WindowsBackend {
             ));
         };
 
-        // 2) 涉事接口 = 当前所有持有默认路由的接口 + 目标接口。
+        // 2) 涉事接口 = 当前所有有资格且持有默认路由的接口 + 目标接口。
+        //    不考虑已断开接口残留的默认路由，避免去改一块断开网卡的跃点数。
+        let eligible = eligible_default_indices(&snapshot);
         let table = match wr::get_forward_table() {
             Ok(table) => table,
             Err(err) => return StepOutcome::FailedNoChange(err.to_string()),
         };
         let mut involved: Vec<u32> = table
             .iter()
-            .filter(|r| wr::is_default_row(r))
+            .filter(|r| wr::is_default_row(r) && eligible.contains(&r.InterfaceIndex))
             .map(|r| r.InterfaceIndex)
             .collect();
         involved.push(index);
@@ -620,5 +649,24 @@ mod tests {
     fn unknown_name_resolves_to_none() {
         let rows = vec![iface("WLAN", 7, true, Some("192.168.1.1"))];
         assert!(pick_interface(&rows, "不存在").is_none());
+    }
+
+    /// 资格集合必须排除断开 / 无网关的接口：路由表覆盖默认出口时只认这个集合。
+    #[test]
+    fn eligible_default_indices_exclude_disconnected_and_gatewayless() {
+        let interfaces = vec![
+            iface("WLAN", 24, false, Some("10.113.99.253")),
+            iface("以太网 2", 13, true, Some("10.10.227.253")),
+            iface("vEthernet (Default Switch)", 36, true, None),
+        ];
+        let snapshot = NetworkSnapshot {
+            interfaces,
+            default_interface: None,
+            rules: Vec::new(),
+        };
+        let eligible = eligible_default_indices(&snapshot);
+        assert!(!eligible.contains(&24), "已断开的 WLAN 不能参与默认出口竞争");
+        assert!(eligible.contains(&13), "在线的以太网应具备资格");
+        assert!(!eligible.contains(&36), "无 IPv4 网关的接口不具备资格");
     }
 }

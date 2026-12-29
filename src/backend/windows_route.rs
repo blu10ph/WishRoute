@@ -24,7 +24,7 @@
 //! 接口跃点数规划、行参数换算）都可以在无显示、无管理员权限的
 //! 单元测试中直接验证。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
 
 use ipnet::IpNet;
@@ -118,15 +118,20 @@ pub fn effective_metric(interface_metric: u32, route_offset: u32) -> u32 {
 
 /// 从候选行里选最优 IPv4 默认路由（按**有效 metric**，与 Windows 选路一致）。
 ///
+/// 只有 `eligible_interfaces` 里的接口才参与竞争：链路断开 / 无网关的接口
+/// 即使路由表里还残留 0.0.0.0/0（静态配置或之前固定过跃点数），也不能被
+/// 当作可用的默认出口。
+///
 /// `interface_metrics` 以 ifIndex 为键；读不到某接口的跃点数时按 0 处理，
 /// 退化为“只比偏移”，不会因为缺数据而误判成别的接口。
 pub fn best_default_row(
     rows: &[MIB_IPFORWARD_ROW2],
     interface_metrics: &HashMap<u32, u32>,
+    eligible_interfaces: &HashSet<u32>,
 ) -> Option<usize> {
     rows.iter()
         .enumerate()
-        .filter(|(_, r)| is_default_row(r))
+        .filter(|(_, r)| is_default_row(r) && eligible_interfaces.contains(&r.InterfaceIndex))
         .min_by_key(|(_, r)| {
             effective_metric(
                 *interface_metrics.get(&r.InterfaceIndex).unwrap_or(&0),
@@ -331,6 +336,10 @@ pub fn pin_interface_metric(index: u32, metric: u32) -> Result<InterfaceMetric, 
     let mut row = get_interface_row(index)?;
     row.UseAutomaticMetric = 0;
     row.Metric = metric.max(MIN_INTERFACE_METRIC);
+    // 文档要求 IPv4 的 SitePrefixLength 必须为 0；但 Windows 10 上
+    // GetIpInterfaceEntry 可能返回 64 等非法值，直接 SetIpInterfaceEntry
+    // 会以 ERROR_INVALID_PARAMETER (87) 失败。
+    row.SitePrefixLength = 0;
     let rc = unsafe { SetIpInterfaceEntry(&mut row) };
     if rc != NO_ERROR {
         return Err(BackendError::ExecutionFailed(format!(
@@ -345,6 +354,8 @@ pub fn restore_interface_metric(saved: &InterfaceMetric) -> Result<(), BackendEr
     let mut row = get_interface_row(saved.index)?;
     row.UseAutomaticMetric = u8::from(saved.use_automatic_metric);
     row.Metric = saved.metric;
+    // 同 pin_interface_metric：IPv4 必须显式清零，避免 ERROR_INVALID_PARAMETER。
+    row.SitePrefixLength = 0;
     let rc = unsafe { SetIpInterfaceEntry(&mut row) };
     if rc != NO_ERROR {
         return Err(BackendError::ExecutionFailed(format!(
@@ -467,10 +478,11 @@ mod tests {
             row_v4([0, 0, 0, 0], 0, 3, 0),
             row_v4([192, 168, 1, 0], 24, 4, 1),
         ];
+        let eligible: HashSet<u32> = [2, 3, 4].into_iter().collect();
         let mut im = HashMap::new();
         im.insert(2, 35);
         im.insert(3, 25);
-        let best = best_default_row(&rows, &im).unwrap();
+        let best = best_default_row(&rows, &im, &eligible).unwrap();
         assert_eq!(rows[best].InterfaceIndex, 3, "接口跃点数小的网卡应胜出");
 
         // 路由偏移可以反超接口跃点数：eth 25+20=45 输给 wifi 40+0=40。
@@ -478,10 +490,11 @@ mod tests {
             row_v4([0, 0, 0, 0], 0, 2, 20),
             row_v4([0, 0, 0, 0], 0, 3, 0),
         ];
+        let eligible23: HashSet<u32> = [2, 3].into_iter().collect();
         let mut im = HashMap::new();
         im.insert(2, 25);
         im.insert(3, 40);
-        let best = best_default_row(&rows, &im).unwrap();
+        let best = best_default_row(&rows, &im, &eligible23).unwrap();
         assert_eq!(
             rows[best].InterfaceIndex, 3,
             "有效 metric 更小的一方（wifi 40 < eth 45）应胜出"
@@ -489,8 +502,29 @@ mod tests {
 
         // 缺接口跃点数时退化为只比偏移，不 panic。
         let empty = HashMap::new();
-        assert_eq!(best_default_row(&rows, &empty), Some(1));
-        assert_eq!(best_default_row(&[], &im), None);
+        assert_eq!(best_default_row(&rows, &empty, &eligible23), Some(1));
+        assert_eq!(best_default_row(&[], &im, &eligible23), None);
+    }
+
+    /// 断开的接口即使路由表残留更优的默认路由，也不能抢走默认出口；
+    /// 没有任何合格接口时宁可返回 None，而不是把断开接口标成默认。
+    #[test]
+    fn best_default_row_ignores_ineligible_interfaces() {
+        let rows = vec![
+            // 已断开的 WLAN 残留默认路由，且接口跃点数更低。
+            row_v4([0, 0, 0, 0], 0, 24, 0),
+            // 在线的以太网。
+            row_v4([0, 0, 0, 0], 0, 13, 0),
+        ];
+        let mut im = HashMap::new();
+        im.insert(24, 1);
+        im.insert(13, 25);
+        let eligible: HashSet<u32> = [13].into_iter().collect();
+        let best = best_default_row(&rows, &im, &eligible).unwrap();
+        assert_eq!(rows[best].InterfaceIndex, 13, "断开的接口不应参与默认出口竞争");
+
+        let none: HashSet<u32> = [7].into_iter().collect();
+        assert_eq!(best_default_row(&rows, &im, &none), None);
     }
 
     #[test]
