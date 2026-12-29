@@ -1,6 +1,6 @@
 # 发布流水线：推送 v* 标签时触发
-# Windows / macOS / Linux 三平台自动编译，产物上传 GitHub Release，
-# 并（可选）把源码与产物同步到 Gitee。
+# Linux / Windows 构建完成后立即发布 GitHub Release 并同步 Gitee；
+# macOS 构建独立并行，不阻塞桌面平台发布（macOS runner 排队超时也不影响发布）。
 name: Release
 
 on:
@@ -11,7 +11,8 @@ permissions:
   contents: write # 创建 Release 需要
 
 jobs:
-  build:
+  # 桌面平台：Linux + Windows。这两个构建成功后立即进入发布作业。
+  build-desktop:
     name: 构建 ${{ matrix.target }}
     strategy:
       fail-fast: false
@@ -23,12 +24,6 @@ jobs:
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             archive: zip
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            archive: tar.gz
-          - os: macos-latest
-            target: x86_64-apple-darwin # 在 arm64 机器上交叉编译，产物供 Intel Mac 使用
-            archive: tar.gz
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -69,18 +64,68 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: dist-${{ matrix.target }}
+          name: dist-desktop-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  # macOS：独立并行构建，不参与桌面平台的发布依赖。
+  # 产物留在本次 Actions artifacts 中，待 macOS runner 可用时补齐。
+  build-macos:
+    name: 构建 macOS ${{ matrix.target }}
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            archive: tar.gz
+          - os: macos-latest
+            target: x86_64-apple-darwin # 在 arm64 机器上交叉编译，产物供 Intel Mac 使用
+            archive: tar.gz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 Rust 目标平台
+        run: rustup target add ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: rel-${{ matrix.target }}
+
+      - name: 改用 crates.io 官方源
+        shell: bash
+        run: rm -f .cargo/config.toml
+
+      - name: 构建
+        run: cargo build --locked --release --target ${{ matrix.target }}
+
+      - name: 打包
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          NAME="wishroute-${VERSION}-${{ matrix.target }}"
+          mkdir -p dist "pkg/${NAME}"
+          # 随包附带内置语言文件：用户可照此新增 / 修改自定义语言（放在 exe 同级 locales/）
+          cp -r locales "pkg/${NAME}/locales"
+          cp "target/${{ matrix.target }}/release/wishroute" "pkg/${NAME}/wishroute"
+          tar -czf "dist/${NAME}.tar.gz" -C pkg "${NAME}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist-macos-${{ matrix.target }}
           path: dist/*
           if-no-files-found: error
 
   github-release:
     name: 发布 GitHub Release
-    needs: build
+    needs: build-desktop
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: dist-*
+          pattern: dist-desktop-*
           merge-multiple: true
           path: dist
 
@@ -106,7 +151,7 @@ jobs:
           fetch-depth: 0 # 完整历史，供镜像推送
       - uses: actions/download-artifact@v4
         with:
-          pattern: dist-*
+          pattern: dist-desktop-*
           merge-multiple: true
           path: dist
 
