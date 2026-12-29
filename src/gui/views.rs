@@ -15,7 +15,7 @@ use teksilo::widgets::{
     VStack,
 };
 
-use super::{error_text, report_text, HistoryEntry, RuleRowData, LOCALES};
+use super::{error_text, locale_options, report_text, HistoryEntry, LocaleOption, RuleRowData};
 use crate::model::{InterfaceId, InterfaceInfo, MutationPlan, MutationStep, RuleId, Target};
 
 /// 行内小图标（feather 风格线性图标，颜色由主题接管）。
@@ -54,7 +54,7 @@ pub(crate) struct SharedUi {
     pub(crate) target_input: Signal<String>,
     pub(crate) metric_input: Signal<String>,
     pub(crate) rule_iface: Signal<Option<InterfaceInfo>>,
-    pub(crate) lang_selected: Signal<Option<String>>,
+    pub(crate) lang_selected: Signal<Option<LocaleOption>>,
     pub(crate) selected_tab: Signal<Option<TabId>>,
     pub(crate) tab_overview: TabId,
     pub(crate) tab_interfaces: TabId,
@@ -991,8 +991,13 @@ const SETTING_DESC_WIDTH: f32 = 300.0;
 
 fn view_settings(shared: &SharedUi) -> Box<dyn Widget> {
     let platform = shared.service.capabilities().platform.clone();
-    let language_box = ComboBox::new(LOCALES, shared.lang_selected.clone())
-        .on_select(on_language_handler(shared));
+    let language_box = ComboBox::from_items(
+        locale_options(),
+        shared.lang_selected.clone(),
+        |option: &LocaleOption| lit!(option.label.clone()),
+    )
+    .searchable(true)
+    .on_select(on_language_handler(shared));
 
     Box::new(Padding::uniform(20.0).child(
         VStack::new()
@@ -1075,12 +1080,13 @@ fn on_auto_refresh_handler(shared: &SharedUi) -> impl Fn(bool, &mut EventContext
 }
 
 /// 语言切换：运行时切换并持久化（设计文档 §6.3）。
-fn on_language_handler(shared: &SharedUi) -> impl Fn(&String, &mut EventContext) + 'static {
+fn on_language_handler(shared: &SharedUi) -> impl Fn(&LocaleOption, &mut EventContext) + 'static {
     let shared = shared.clone();
-    move |locale: &String, ctx: &mut EventContext| {
+    move |option: &LocaleOption, ctx: &mut EventContext| {
+        let locale = option.tag.clone();
         ctx.set_locale(locale.clone());
         let mut config = crate::config::load_config().unwrap_or_default();
-        config.lang = Some(locale.clone());
+        config.lang = Some(locale);
         if let Err(err) = crate::config::save_config(&config) {
             shared.set_status(
                 tr!(error_config_error(detail = err.to_string())).resolve_now(),

@@ -1,0 +1,202 @@
+## WishRoute CLI / GUI общие ресурсы сообщений (ru-RU)
+## Соглашение о расположении: макрос tr! из teksilo читает <manifest>/locales/en-US/ во время компиляции для проверки ключей.
+
+app-title = Менеджер политик сетевых интерфейсов
+
+error-permission-denied = Недостаточно прав: для изменения сетевых параметров требуются повышенные права
+error-unsupported-operation = Неподдерживаемая операция: { $detail }
+error-interface-not-found = Интерфейс не найден: { $detail }
+error-invalid-target = Недопустимая цель: { $detail }
+error-rule-not-found = Правило не найдено: { $detail }
+error-execution-failed = Ошибка выполнения: { $detail }
+error-non-convergent = Состояние не достигло стабильности: { $detail }
+error-plugin-load-failed = Не удалось загрузить плагин: { $detail }
+error-abi-mismatch = Несовместимая версия ABI: { $detail }
+error-config-error = Ошибка конфигурации: { $detail }
+error-elevation-cancelled = Подтверждение UAC отменено; операция не выполнена.
+error-elevation-failed = Не удалось повысить права: { $detail }
+error-unknown = Неизвестная ошибка: { $detail }
+
+cmd-list-header = Сетевые интерфейсы
+cmd-list-default = по умолчанию
+cmd-list-up = активен
+cmd-list-down = отключён
+cmd-list-empty = Сетевые интерфейсы не найдены.
+cmd-list-hidden-bindings = (скрыто { $count } привязок фильтров NDIS; используйте --verbose, чтобы показать все)
+
+cmd-status-default = Интерфейс по умолчанию
+cmd-status-default-none = (нет)
+cmd-status-rules = Целевые правила
+cmd-status-no-rules = (целевых правил нет)
+
+cmd-set-default-applied = Интерфейс по умолчанию теперь { $interface }.
+cmd-rule-add-applied = Правило добавлено: { $target } → { $interface }
+cmd-rule-remove-applied = Правило удалено: { $rule }
+cmd-rule-enable-applied = Правило включено: { $target }
+cmd-rule-disable-applied = Правило отключено: { $target } (сохранено в конфигурации)
+cmd-rule-apply-none = Все включённые правила уже присутствуют в системной таблице.
+cmd-rule-apply-applied = Повторно применено правил: { $count }.
+cmd-rule-persist-applied = Правило сохранено в конфигурации: { $target } → { $interface }
+cmd-rule-list-header = Сохранённые правила
+cmd-rule-list-empty = (сохранённых правил нет)
+cmd-rule-state-active = активно
+cmd-rule-state-disabled = отключено
+cmd-rule-state-stale = устарело (отсутствует в системе)
+cmd-report-header = Отчёт о выполнении
+cmd-report-applied = применено
+cmd-report-failed = ошибка: { $reason }
+cmd-report-rejected = отклонено: { $reason }
+cmd-report-non-convergent = не достигнута стабильность: { $reason }
+cmd-compensation-succeeded = Компенсировано: предыдущее состояние восстановлено.
+cmd-compensation-failed = Ошибка компенсации: { $reason }
+cmd-compensation-not-needed = Компенсация не требуется.
+
+cmd-gui-pending = Графический интерфейс подключён к окну Teksilo.
+
+cli-elevation-sudo = Требуются права администратора. Повторите команду с sudo.
+gui-elevation-required = Требуются права администратора; появится графическое окно авторизации.
+
+gui-app-title = Менеджер политик сетевых интерфейсов
+gui-interfaces = Сетевые интерфейсы
+gui-default-interface = Сетевой интерфейс по умолчанию
+gui-set-default = Сделать интерфейсом по умолчанию
+gui-rule-target = Целевой IP / CIDR
+gui-rule-interface = Исходящий интерфейс
+gui-rule-metric = Метрика
+gui-rule-id = ID правила
+gui-add-rule = Добавить правило
+gui-remove-rule = Удалить правило
+gui-rules = Целевые правила
+gui-refresh = Обновить
+gui-language = Язык
+gui-status-need-elevation = Для изменения сетевых параметров требуются права администратора.
+gui-status-rule-added = Правило добавлено: { $target } → { $interface }
+gui-status-rule-removed = Правило удалено: { $rule }
+gui-status-default-changed = Интерфейс по умолчанию изменён на { $interface }
+gui-status-idle = Готово.
+gui-status-refreshed = Список интерфейсов обновлён.
+gui-unsupported-policy-rule = На этой платформе нет отдельной таблицы политик; вместо неё используются статические маршруты.
+
+## ---- Редизайн интерфейса (вариант A): навигация / обзор / интерфейсы / правила / настройки ----
+gui-nav-overview = Обзор
+gui-nav-interfaces = Сетевые интерфейсы
+gui-nav-rules = Правила маршрутизации
+gui-nav-settings = Настройки
+gui-overview-sub = Приложения → правила → выход: весь трафик как на ладони
+gui-overview-card-default = Текущий выход по умолчанию
+gui-overview-card-rules = Целевые правила
+gui-overview-card-backend = Бэкенд
+gui-overview-none = (выход по умолчанию не задан)
+gui-overview-rules-summary = всего { $total } · активно { $active }
+gui-overview-recent = Последние действия
+gui-overview-quick = Быстрые действия
+gui-overview-refresh-all = Обновить всё
+gui-overview-manage-rules = Управление правилами
+gui-hist-success = УСПЕХ
+gui-hist-failure = ОШИБКА
+gui-hist-info = ИНФО
+gui-interfaces-sub = Нажмите «Сделать интерфейсом по умолчанию» в строке, чтобы переключить глобальный выход по умолчанию
+gui-iface-count = Интерфейсов: { $count }
+gui-iface-current-default = Текущий по умолчанию
+gui-rules-sub = Политические маршруты, привязывающие целевой IP/CIDR к исходящему интерфейсу
+gui-rules-col-enabled = Включено
+gui-rules-col-system = Состояние в системе
+gui-rules-col-action = Действия
+gui-metric-none = —
+gui-add-rule-hint = Привяжите исходящий интерфейс к целевому IP/CIDR; оставьте метрику пустой для системного значения по умолчанию.
+gui-rule-target-placeholder = напр. 1.1.1.0/24 или 8.8.8.8
+gui-rule-metric-placeholder = пусто = системное значение по умолчанию
+gui-cancel = Отмена
+gui-confirm-add = Добавить
+gui-confirm-delete = Удалить
+gui-delete-rule-title = Удалить правило
+gui-delete-rule-text = Удалить правило { $target } → { $interface }? Оно также будет удалено из системной таблицы маршрутизации.
+gui-error-no-interface = Выберите исходящий интерфейс
+gui-settings-sub = Язык интерфейса и сведения о бэкенде
+gui-settings-backend = Бэкенд
+gui-settings-language-desc = Вступает в силу сразу и сохраняется в файле конфигурации
+gui-settings-version = Версия
+gui-app-version = wishroute { $version }
+
+## ---- Читаемость адаптеров / доступность / автообновление ----
+gui-iface-kind-wifi = Wi-Fi
+gui-iface-kind-ethernet = Проводной
+gui-iface-kind-loopback = Loopback
+gui-iface-kind-tunnel = Туннель
+gui-iface-kind-virtual = Виртуальный NIC
+gui-iface-kind-cellular = Сотовый
+gui-iface-kind-dialup = Коммутируемый
+gui-iface-kind-other = Другой
+gui-iface-kind-binding = Привязка драйвера
+gui-iface-count-hidden = Интерфейсов: { $count } (скрыто привязок драйверов: { $hidden })
+gui-iface-dormant = Подготовка
+gui-iface-network = Сеть
+gui-iface-gateway = Шлюз
+gui-iface-blocked-down = канал не готов
+gui-iface-blocked-no-gateway = нет IPv4-шлюза
+gui-iface-blocked-other = сейчас нельзя сделать выходом по умолчанию
+gui-iface-refresh-failed = Ошибка обновления: { $detail } (список ниже может быть устаревшим)
+gui-status-waiting-uac = Ожидание подтверждения UAC...
+gui-rules-reapply = Повторно применить устаревшие правила
+gui-rules-reapply-none = Нет правил, требующих повторного применения.
+gui-status-rules-reapplied = Повторно применено правил: { $count }.
+gui-settings-refresh = Обновление состояния
+gui-settings-auto-refresh = Автообновление
+gui-settings-auto-refresh-desc = Каждые 5 секунд перечитывает сетевые адаптеры и маршруты, поэтому после подключения кабеля или Wi-Fi обновлять вручную не нужно
+gui-status-auto-refresh = Автообновление { $enabled }.
+gui-auto-refresh-on = включено
+gui-auto-refresh-off = отключено
+
+## ---- Обзор · схема маршрутизации (три столбца: источники приложений → назначения правил → исходящие интерфейсы) ----
+gui-topo-col-source = ① Источники приложений
+gui-topo-col-rules = ② Правила · назначения
+gui-topo-col-egress = ③ Исходящие интерфейсы
+gui-topo-any-app = Все приложения
+gui-topo-any-app-sub = любой процесс
+gui-topo-source-note = Маршрутизация по приложениям · пока не поддерживается
+gui-topo-default-route = Маршрут по умолчанию 0.0.0.0/0
+gui-topo-default-route-sub = охватывает весь оставшийся трафик
+gui-topo-system-tag = система
+gui-topo-default-egress = Выход по умолчанию
+gui-topo-default-egress-sub = трафик, не подошедший ни под одно правило
+gui-topo-default-none = Выход по умолчанию не задан
+gui-topo-fallback-tag = резерв
+gui-topo-egress-inuse = используется: { $count }
+gui-topo-egress-unused = Неиспользуемые интерфейсы
+gui-topo-egress-unused-count = { $count }
+gui-topo-badge-stale = Устарело
+gui-topo-metric-default = метрика по умолчанию
+gui-topo-rule-count = { $count }
+gui-topo-detail-title = Как читать схему
+gui-topo-detail-sub = Три столбца = полный путь трафика
+gui-topo-detail-body = Левый столбец — все приложения; трафик попадает в средний столбец, сверху вниз сопоставляется с правилами и выходит через интерфейс из правого столбца. Цвет линии = исходящий интерфейс; пунктир = отключённое, устаревшее правило или резервный маршрут.
+gui-topo-detail-hint = Наведите курсор, чтобы подсветить путь; щелчок закрепляет, повторный щелчок снимает.
+gui-topo-detail-note = «Управление правилами» изменяет средний столбец; «Сетевые интерфейсы» переключают выход по умолчанию внизу.
+gui-topo-kind-source = источник трафика · левый столбец
+gui-topo-kind-rule = правило · средний столбец
+gui-topo-kind-egress = исходящий интерфейс · правый столбец
+gui-topo-kind-default-route = маршрут по умолчанию · низ среднего столбца
+gui-topo-kind-default-egress = выход по умолчанию · низ правого столбца
+gui-topo-kind-unused = неиспользуемые интерфейсы · низ правого столбца
+gui-topo-row-scope = Область
+gui-topo-row-state = Состояние
+gui-topo-row-priority = Приоритет
+gui-topo-row-rules = Правила
+gui-topo-row-address = Адрес
+gui-topo-row-kind = Тип
+gui-topo-row-gateway = Шлюз
+gui-topo-row-target = Цель
+gui-topo-row-source = Источник
+gui-topo-row-egress = Выход
+gui-topo-value-lowest = минимальная · резерв
+gui-topo-value-none = нет
+gui-topo-rule-hint = Трафик к { $target } уходит через { $interface }.
+gui-topo-rule-disabled-hint = Отключено: остаётся в конфигурации и не применяется к таблице маршрутизации.
+gui-topo-rule-stale-hint = Исходящий интерфейс исчез из системы; его можно повторно применить на вкладке «Правила маршрутизации».
+gui-topo-rule-nometric = системное значение по умолчанию
+gui-topo-iface-rules = Правил, направляющих трафик на этот интерфейс: { $count }.
+gui-topo-iface-unused = Не используется ни одним правилом; можно сделать выходом по умолчанию на вкладке «Сетевые интерфейсы».
+gui-topo-default-hint = Выход по умолчанию определяется системными метриками; переключите его на вкладке «Сетевые интерфейсы».
+gui-topo-graph-label = Схема маршрутизации: источники приложений → назначения правил → исходящие интерфейсы
+gui-topo-source-hint = Правила сопоставляются по адресу назначения, поэтому все приложения используют одни и те же правила; маршрутизация по процессам пока не поддерживается.
+gui-topo-none-rules = Правил ещё нет: нажмите «Управление правилами» выше, чтобы создать.

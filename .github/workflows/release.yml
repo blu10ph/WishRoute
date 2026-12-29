@@ -57,6 +57,8 @@ jobs:
           VERSION="${GITHUB_REF_NAME#v}"
           NAME="wishroute-${VERSION}-${{ matrix.target }}"
           mkdir -p dist "pkg/${NAME}"
+          # 随包附带内置语言文件：用户可照此新增 / 修改自定义语言（放在 exe 同级 locales/）
+          cp -r locales "pkg/${NAME}/locales"
           if [ "${{ matrix.archive }}" = "zip" ]; then
             cp "target/${{ matrix.target }}/release/wishroute.exe" "pkg/${NAME}/wishroute.exe"
             (cd pkg && 7z a "../dist/${NAME}.zip" "${NAME}")

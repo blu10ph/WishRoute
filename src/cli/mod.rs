@@ -108,7 +108,7 @@ fn apply_missing_rules(
 #[derive(Parser, Debug)]
 #[command(name = "wishroute", about = "Network interface policy manager", version)]
 pub struct Cli {
-    /// 输出语言（en-US / zh-CN）
+    /// 输出语言（如 zh-CN、en-US、ja-JP；也可用 exe 同级 locales/ 目录中的自定义语言）
     #[arg(long, global = true)]
     pub lang: Option<String>,
 
@@ -435,7 +435,8 @@ pub fn run(cli: &Cli, service: &CoreService) -> Result<i32, BackendError> {
 
         Commands::Gui { tab } => {
             println!("{}", tr("cmd-gui-launching"));
-            crate::gui::launch(Some(tab.to_key())).map_err(BackendError::Unknown)?;
+            crate::gui::launch(Some(tab.to_key()), cli.lang.as_deref())
+                .map_err(BackendError::Unknown)?;
             Ok(0)
         }
 

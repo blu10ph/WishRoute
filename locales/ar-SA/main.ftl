@@ -1,0 +1,202 @@
+## WishRoute CLI / GUI موارد الرسائل المشتركة (ar-SA)
+## اصطلاح الموقع: ماكرو tr! الخاص بـ teksilo يقرأ <manifest>/locales/en-US/ وقت الترجمة للتحقق من المفاتيح.
+
+app-title = مدير سياسات واجهات الشبكة
+
+error-permission-denied = تم رفض الإذن: يلزم رفع الصلاحيات لتعديل إعدادات الشبكة
+error-unsupported-operation = عملية غير مدعومة: { $detail }
+error-interface-not-found = الواجهة غير موجودة: { $detail }
+error-invalid-target = هدف غير صالح: { $detail }
+error-rule-not-found = القاعدة غير موجودة: { $detail }
+error-execution-failed = فشل التنفيذ: { $detail }
+error-non-convergent = لم تصل الحالة إلى الاستقرار: { $detail }
+error-plugin-load-failed = فشل تحميل الإضافة: { $detail }
+error-abi-mismatch = عدم توافق إصدار ABI: { $detail }
+error-config-error = خطأ في الإعدادات: { $detail }
+error-elevation-cancelled = تم إلغاء تأكيد UAC؛ لم تُنفَّذ العملية.
+error-elevation-failed = فشل رفع الصلاحيات: { $detail }
+error-unknown = خطأ غير معروف: { $detail }
+
+cmd-list-header = واجهات الشبكة
+cmd-list-default = الافتراضية
+cmd-list-up = مفعّلة
+cmd-list-down = منفصلة
+cmd-list-empty = لم يُعثر على أي واجهة شبكة.
+cmd-list-hidden-bindings = (تم إخفاء { $count } من روابط مرشح NDIS؛ استخدم --verbose لعرض الكل)
+
+cmd-status-default = الواجهة الافتراضية
+cmd-status-default-none = (لا شيء)
+cmd-status-rules = قواعد الوجهة
+cmd-status-no-rules = (لا توجد قواعد وجهة)
+
+cmd-set-default-applied = أصبحت الواجهة الافتراضية الآن { $interface }.
+cmd-rule-add-applied = تمت إضافة القاعدة: { $target } → { $interface }
+cmd-rule-remove-applied = تمت إزالة القاعدة: { $rule }
+cmd-rule-enable-applied = تم تفعيل القاعدة: { $target }
+cmd-rule-disable-applied = تم تعطيل القاعدة: { $target } (محفوظة في الإعدادات)
+cmd-rule-apply-none = جميع القواعد المفعّلة موجودة بالفعل في جدول النظام.
+cmd-rule-apply-applied = تمت إعادة تطبيق { $count } قاعدة.
+cmd-rule-persist-applied = تم حفظ القاعدة في الإعدادات: { $target } → { $interface }
+cmd-rule-list-header = القواعد المحفوظة
+cmd-rule-list-empty = (لا توجد قواعد محفوظة)
+cmd-rule-state-active = مفعّلة
+cmd-rule-state-disabled = معطّلة
+cmd-rule-state-stale = منتهية (غير موجودة في النظام)
+cmd-report-header = تقرير التنفيذ
+cmd-report-applied = تم التطبيق
+cmd-report-failed = فشل: { $reason }
+cmd-report-rejected = مرفوض: { $reason }
+cmd-report-non-convergent = لم يستقر: { $reason }
+cmd-compensation-succeeded = تم التعويض: أُعيدت الحالة السابقة.
+cmd-compensation-failed = فشل التعويض: { $reason }
+cmd-compensation-not-needed = لا حاجة إلى تعويض.
+
+cmd-gui-pending = تم ربط الواجهة الرسومية بنافذة Teksilo.
+
+cli-elevation-sudo = مطلوب امتيازات المسؤول. يرجى إعادة تشغيل هذا الأمر باستخدام sudo.
+gui-elevation-required = مطلوب امتيازات المسؤول؛ سيظهر مربع حوار تفويض رسومي.
+
+gui-app-title = مدير سياسات واجهات الشبكة
+gui-interfaces = واجهات الشبكة
+gui-default-interface = واجهة الشبكة الافتراضية
+gui-set-default = تعيين كافتراضية
+gui-rule-target = IP / CIDR للهدف
+gui-rule-interface = واجهة الخروج
+gui-rule-metric = المقياس
+gui-rule-id = معرّف القاعدة
+gui-add-rule = إضافة قاعدة
+gui-remove-rule = إزالة القاعدة
+gui-rules = قواعد الوجهة
+gui-refresh = تحديث
+gui-language = اللغة
+gui-status-need-elevation = مطلوب امتيازات المسؤول لتعديل إعدادات الشبكة.
+gui-status-rule-added = تمت إضافة القاعدة: { $target } → { $interface }
+gui-status-rule-removed = تمت إزالة القاعدة: { $rule }
+gui-status-default-changed = تم تغيير الواجهة الافتراضية إلى { $interface }
+gui-status-idle = جاهز.
+gui-status-refreshed = تم تحديث قائمة الواجهات.
+gui-unsupported-policy-rule = لا تحتوي هذه المنصة على جدول قواعد سياسة منفصل؛ ستُستخدم مسارات ثابتة بدلاً منه.
+
+## ---- إعادة تصميم الواجهة (الخطة أ): التنقل / نظرة عامة / الواجهات / القواعد / الإعدادات ----
+gui-nav-overview = نظرة عامة
+gui-nav-interfaces = واجهات الشبكة
+gui-nav-rules = قواعد التوجيه
+gui-nav-settings = الإعدادات
+gui-overview-sub = التطبيقات → القواعد → الخروج: حركة المرور بنظرة واحدة
+gui-overview-card-default = مخرج الخروج الافتراضي الحالي
+gui-overview-card-rules = قواعد الوجهة
+gui-overview-card-backend = الخلفية
+gui-overview-none = (لم يتم تعيين مخرج افتراضي)
+gui-overview-rules-summary = { $total } إجمالاً · { $active } مفعّلة
+gui-overview-recent = أحدث الإجراءات
+gui-overview-quick = إجراءات سريعة
+gui-overview-refresh-all = تحديث الكل
+gui-overview-manage-rules = إدارة القواعد
+gui-hist-success = نجاح
+gui-hist-failure = فشل
+gui-hist-info = معلومات
+gui-interfaces-sub = انقر على «تعيين كافتراضية» في نهاية الصف لتبديل المخرج الافتراضي العام
+gui-iface-count = { $count } واجهة
+gui-iface-current-default = الافتراضية الحالية
+gui-rules-sub = مسارات سياسة تربط IP/CIDR هدفاً بواجهة خروج
+gui-rules-col-enabled = مفعّلة
+gui-rules-col-system = حالة النظام
+gui-rules-col-action = الإجراءات
+gui-metric-none = —
+gui-add-rule-hint = اربط واجهة خروج بـ IP/CIDR هدف؛ اترك المقياس فارغاً لاستخدام القيمة الافتراضية للنظام.
+gui-rule-target-placeholder = مثال: 1.1.1.0/24 أو 8.8.8.8
+gui-rule-metric-placeholder = فارغ = القيمة الافتراضية للنظام
+gui-cancel = إلغاء
+gui-confirm-add = إضافة
+gui-confirm-delete = حذف
+gui-delete-rule-title = إزالة القاعدة
+gui-delete-rule-text = هل تريد إزالة القاعدة { $target } → { $interface }؟ ستُزال أيضاً من جدول توجيه النظام.
+gui-error-no-interface = يرجى اختيار واجهة الخروج
+gui-settings-sub = لغة الواجهة ومعلومات الخلفية
+gui-settings-backend = الخلفية
+gui-settings-language-desc = يُطبَّق فوراً ويُحفظ في ملف الإعدادات
+gui-settings-version = الإصدار
+gui-app-version = wishroute { $version }
+
+## ---- تمييز بطاقات الشبكة / الأهلية / التحديث التلقائي ----
+gui-iface-kind-wifi = Wi-Fi
+gui-iface-kind-ethernet = سلكي
+gui-iface-kind-loopback = استرجاع
+gui-iface-kind-tunnel = نفق
+gui-iface-kind-virtual = بطاقة افتراضية
+gui-iface-kind-cellular = خلوي
+gui-iface-kind-dialup = اتصال هاتفي
+gui-iface-kind-other = أخرى
+gui-iface-kind-binding = ربط المشغّل
+gui-iface-count-hidden = { $count } واجهة (تم إخفاء { $hidden } من روابط المشغّل)
+gui-iface-dormant = قيد التجهيز
+gui-iface-network = الشبكة
+gui-iface-gateway = البوابة
+gui-iface-blocked-down = الرابط غير جاهز
+gui-iface-blocked-no-gateway = لا توجد بوابة IPv4
+gui-iface-blocked-other = لا يمكن تعيينها كافتراضية الآن
+gui-iface-refresh-failed = فشل التحديث: { $detail } (قد تكون القائمة أدناه قديمة)
+gui-status-waiting-uac = في انتظار موافقة UAC...
+gui-rules-reapply = إعادة تطبيق القواعد المنتهية
+gui-rules-reapply-none = لا توجد قواعد تحتاج إلى إعادة تطبيق.
+gui-status-rules-reapplied = تمت إعادة تطبيق { $count } قاعدة.
+gui-settings-refresh = تحديث الحالة
+gui-settings-auto-refresh = التحديث التلقائي
+gui-settings-auto-refresh-desc = يعيد قراءة بطاقات الشبكة والمسارات كل 5 ثوانٍ، فلا حاجة إلى تحديث يدوي بعد توصيل الكبل أو إعادة اتصال Wi-Fi
+gui-status-auto-refresh = التحديث التلقائي { $enabled }.
+gui-auto-refresh-on = مفعّل
+gui-auto-refresh-off = معطّل
+
+## ---- نظرة عامة · مخطط التوجيه (ثلاثة أعمدة: مصادر التطبيقات → وجهات القواعد → واجهات الخروج) ----
+gui-topo-col-source = ① مصادر التطبيقات
+gui-topo-col-rules = ② القواعد · الوجهات
+gui-topo-col-egress = ③ واجهات الخروج
+gui-topo-any-app = كل التطبيقات
+gui-topo-any-app-sub = أي عملية
+gui-topo-source-note = توجيه حسب التطبيق · غير مدعوم بعد
+gui-topo-default-route = المسار الافتراضي 0.0.0.0/0
+gui-topo-default-route-sub = يلتقط كل حركة المرور غير المطابقة
+gui-topo-system-tag = النظام
+gui-topo-default-egress = الخروج الافتراضي
+gui-topo-default-egress-sub = حركة المرور غير المطابقة لأي قاعدة
+gui-topo-default-none = لا يوجد خروج افتراضي
+gui-topo-fallback-tag = احتياطي
+gui-topo-egress-inuse = { $count } قيد الاستخدام
+gui-topo-egress-unused = واجهات غير مستخدمة
+gui-topo-egress-unused-count = { $count }
+gui-topo-badge-stale = منتهية
+gui-topo-metric-default = المقياس الافتراضي
+gui-topo-rule-count = { $count }
+gui-topo-detail-title = كيف تقرأ هذه الخريطة
+gui-topo-detail-sub = ثلاثة أعمدة = مسار كامل لحركة المرور
+gui-topo-detail-body = العمود الأيسر يمثل كل التطبيقات؛ تدخل حركة المرور العمود الأوسط وتطابق القواعد من الأعلى إلى الأسفل ثم تخرج عبر واجهة في العمود الأيمن. لون الخط = واجهة الخروج؛ المتقطع = معطّلة أو منتهية أو مسار احتياطي.
+gui-topo-detail-hint = مرّر المؤشر لإبراز المسار؛ انقر لتثبيته، وانقر مرة أخرى لإلغاء التثبيت.
+gui-topo-detail-note = «إدارة القواعد» تعدّل العمود الأوسط؛ و«واجهات الشبكة» تبدّل الخروج الافتراضي في الأسفل.
+gui-topo-kind-source = مصدر حركة المرور · العمود الأيسر
+gui-topo-kind-rule = قاعدة · العمود الأوسط
+gui-topo-kind-egress = واجهة خروج · العمود الأيمن
+gui-topo-kind-default-route = المسار الافتراضي · أسفل العمود الأوسط
+gui-topo-kind-default-egress = الخروج الافتراضي · أسفل العمود الأيمن
+gui-topo-kind-unused = واجهات غير مستخدمة · أسفل العمود الأيمن
+gui-topo-row-scope = النطاق
+gui-topo-row-state = الحالة
+gui-topo-row-priority = الأولوية
+gui-topo-row-rules = القواعد
+gui-topo-row-address = العنوان
+gui-topo-row-kind = النوع
+gui-topo-row-gateway = البوابة
+gui-topo-row-target = الهدف
+gui-topo-row-source = المصدر
+gui-topo-row-egress = الخروج
+gui-topo-value-lowest = الأدنى · احتياطي
+gui-topo-value-none = لا شيء
+gui-topo-rule-hint = حركة المرور المطابقة لـ { $target } تخرج عبر { $interface }.
+gui-topo-rule-disabled-hint = معطّلة: محفوظة في الإعدادات ولا تُطبَّق على جدول التوجيه.
+gui-topo-rule-stale-hint = اختفت واجهة الخروج من النظام؛ يمكن إعادة تطبيقها من تبويب «قواعد التوجيه».
+gui-topo-rule-nometric = القيمة الافتراضية للنظام
+gui-topo-iface-rules = { $count } قاعدة توجّه حركة المرور إلى هذه الواجهة.
+gui-topo-iface-unused = لا تستخدمها أي قاعدة؛ يمكن تعيينها كخروج افتراضي من تبويب «واجهات الشبكة».
+gui-topo-default-hint = يُحدَّد الخروج الافتراضي بمقاييس النظام؛ يمكن تبديله من تبويب «واجهات الشبكة».
+gui-topo-graph-label = مخطط التوجيه: مصادر التطبيقات → وجهات القواعد → واجهات الخروج
+gui-topo-source-hint = تطابق القواعد حسب عنوان الوجهة، لذا تشترك كل التطبيقات في القواعد نفسها؛ التوجيه حسب العملية غير مدعوم بعد.
+gui-topo-none-rules = لا توجد قواعد بعد: انقر على «إدارة القواعد» أعلاه لإنشاء واحدة.

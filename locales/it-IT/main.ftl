@@ -1,0 +1,202 @@
+## WishRoute CLI / GUI risorse di messaggi condivise (it-IT)
+## Convenzione di posizione: la macro tr! di teksilo legge <manifest>/locales/en-US/ in fase di compilazione per validare le chiavi.
+
+app-title = Gestore dei criteri per le interfacce di rete
+
+error-permission-denied = Autorizzazione negata: sono necessari privilegi elevati per modificare le impostazioni di rete
+error-unsupported-operation = Operazione non supportata: { $detail }
+error-interface-not-found = Interfaccia non trovata: { $detail }
+error-invalid-target = Destinazione non valida: { $detail }
+error-rule-not-found = Regola non trovata: { $detail }
+error-execution-failed = Esecuzione non riuscita: { $detail }
+error-non-convergent = Lo stato non è convergito: { $detail }
+error-plugin-load-failed = Caricamento del plugin non riuscito: { $detail }
+error-abi-mismatch = Versione ABI non corrispondente: { $detail }
+error-config-error = Errore di configurazione: { $detail }
+error-elevation-cancelled = Conferma UAC annullata; l'operazione non è stata eseguita.
+error-elevation-failed = Elevazione non riuscita: { $detail }
+error-unknown = Errore sconosciuto: { $detail }
+
+cmd-list-header = Interfacce di rete
+cmd-list-default = predefinita
+cmd-list-up = attiva
+cmd-list-down = disconnessa
+cmd-list-empty = Nessuna interfaccia di rete trovata.
+cmd-list-hidden-bindings = ({ $count } binding di filtro NDIS nascosti; usa --verbose per mostrarli tutti)
+
+cmd-status-default = Interfaccia predefinita
+cmd-status-default-none = (nessuna)
+cmd-status-rules = Regole di destinazione
+cmd-status-no-rules = (nessuna regola di destinazione)
+
+cmd-set-default-applied = L'interfaccia predefinita ora è { $interface }.
+cmd-rule-add-applied = Regola aggiunta: { $target } → { $interface }
+cmd-rule-remove-applied = Regola rimossa: { $rule }
+cmd-rule-enable-applied = Regola abilitata: { $target }
+cmd-rule-disable-applied = Regola disabilitata: { $target } (conservata nella configurazione)
+cmd-rule-apply-none = Tutte le regole abilitate sono già presenti nella tabella di sistema.
+cmd-rule-apply-applied = { $count } regola/e riapplicata/e.
+cmd-rule-persist-applied = Regola salvata nella configurazione: { $target } → { $interface }
+cmd-rule-list-header = Regole persistenti
+cmd-rule-list-empty = (nessuna regola persistente)
+cmd-rule-state-active = attiva
+cmd-rule-state-disabled = disabilitata
+cmd-rule-state-stale = obsoleta (assente nel sistema)
+cmd-report-header = Rapporto di esecuzione
+cmd-report-applied = applicata
+cmd-report-failed = non riuscita: { $reason }
+cmd-report-rejected = rifiutata: { $reason }
+cmd-report-non-convergent = non convergita: { $reason }
+cmd-compensation-succeeded = Compensato: ripristinato lo stato precedente.
+cmd-compensation-failed = Compensazione non riuscita: { $reason }
+cmd-compensation-not-needed = Nessuna compensazione necessaria.
+
+cmd-gui-pending = L'interfaccia grafica è collegata alla finestra Teksilo.
+
+cli-elevation-sudo = Sono richiesti privilegi di amministratore. Riesegui questo comando con sudo.
+gui-elevation-required = Sono richiesti privilegi di amministratore; apparirà una finestra di autorizzazione grafica.
+
+gui-app-title = Gestore dei criteri per le interfacce di rete
+gui-interfaces = Interfacce di rete
+gui-default-interface = Interfaccia di rete predefinita
+gui-set-default = Imposta come predefinita
+gui-rule-target = IP / CIDR di destinazione
+gui-rule-interface = Interfaccia di uscita
+gui-rule-metric = Metrica
+gui-rule-id = ID regola
+gui-add-rule = Aggiungi regola
+gui-remove-rule = Rimuovi regola
+gui-rules = Regole di destinazione
+gui-refresh = Aggiorna
+gui-language = Lingua
+gui-status-need-elevation = Sono richiesti privilegi di amministratore per modificare le impostazioni di rete.
+gui-status-rule-added = Regola aggiunta: { $target } → { $interface }
+gui-status-rule-removed = Regola rimossa: { $rule }
+gui-status-default-changed = Interfaccia predefinita cambiata in { $interface }
+gui-status-idle = Pronto.
+gui-status-refreshed = Elenco delle interfacce aggiornato.
+gui-unsupported-policy-rule = Questa piattaforma non dispone di una tabella separata di regole di criterio; verranno usate route statiche.
+
+## ---- Ridisegno dell'interfaccia (piano A): navigazione / panoramica / interfacce / regole / impostazioni ----
+gui-nav-overview = Panoramica
+gui-nav-interfaces = Interfacce di rete
+gui-nav-rules = Regole di routing
+gui-nav-settings = Impostazioni
+gui-overview-sub = App → regole → uscita: il traffico a colpo d'occhio
+gui-overview-card-default = Uscita predefinita attuale
+gui-overview-card-rules = Regole di destinazione
+gui-overview-card-backend = Backend
+gui-overview-none = (nessuna uscita predefinita impostata)
+gui-overview-rules-summary = { $total } in totale · { $active } attiva/e
+gui-overview-recent = Attività recente
+gui-overview-quick = Azioni rapide
+gui-overview-refresh-all = Aggiorna tutto
+gui-overview-manage-rules = Gestisci regole
+gui-hist-success = OK
+gui-hist-failure = ERRORE
+gui-hist-info = INFO
+gui-interfaces-sub = Fai clic su «Imposta come predefinita» in una riga per cambiare l'uscita predefinita globale
+gui-iface-count = { $count } interfaccia/e
+gui-iface-current-default = Predefinita attuale
+gui-rules-sub = Route di criterio che associano un IP/CIDR di destinazione a un'interfaccia di uscita
+gui-rules-col-enabled = Abilitata
+gui-rules-col-system = Stato di sistema
+gui-rules-col-action = Azioni
+gui-metric-none = —
+gui-add-rule-hint = Associa un'interfaccia di uscita a un IP/CIDR di destinazione; lascia vuota la metrica per usare il valore predefinito del sistema.
+gui-rule-target-placeholder = es. 1.1.1.0/24 o 8.8.8.8
+gui-rule-metric-placeholder = vuoto = valore predefinito del sistema
+gui-cancel = Annulla
+gui-confirm-add = Aggiungi
+gui-confirm-delete = Elimina
+gui-delete-rule-title = Rimuovi regola
+gui-delete-rule-text = Rimuovere la regola { $target } → { $interface }? Verrà rimossa anche dalla tabella di routing di sistema.
+gui-error-no-interface = Seleziona un'interfaccia di uscita
+gui-settings-sub = Lingua dell'interfaccia e informazioni sul backend
+gui-settings-backend = Backend
+gui-settings-language-desc = Ha effetto immediato e viene salvata nel file di configurazione
+gui-settings-version = Versione
+gui-app-version = wishroute { $version }
+
+## ---- Leggibilità delle NIC / idoneità / aggiornamento automatico ----
+gui-iface-kind-wifi = Wi-Fi
+gui-iface-kind-ethernet = Cavo
+gui-iface-kind-loopback = Loopback
+gui-iface-kind-tunnel = Tunnel
+gui-iface-kind-virtual = NIC virtuale
+gui-iface-kind-cellular = Cellulare
+gui-iface-kind-dialup = Dial-up
+gui-iface-kind-other = Altro
+gui-iface-kind-binding = Binding driver
+gui-iface-count-hidden = { $count } interfaccia/e ({ $hidden } binding driver nascosti)
+gui-iface-dormant = In preparazione
+gui-iface-network = Rete
+gui-iface-gateway = Gateway
+gui-iface-blocked-down = collegamento non pronto
+gui-iface-blocked-no-gateway = nessun gateway IPv4
+gui-iface-blocked-other = al momento non può essere impostata come predefinita
+gui-iface-refresh-failed = Aggiornamento non riuscito: { $detail } (l'elenco seguente potrebbe essere obsoleto)
+gui-status-waiting-uac = In attesa di approvazione UAC...
+gui-rules-reapply = Riapplica regole obsolete
+gui-rules-reapply-none = Nessuna regola da riapplicare.
+gui-status-rules-reapplied = { $count } regola/e riapplicata/e.
+gui-settings-refresh = Aggiornamento stato
+gui-settings-auto-refresh = Aggiornamento automatico
+gui-settings-auto-refresh-desc = Rilegge NIC e route ogni 5 secondi, senza aggiornamento manuale dopo aver collegato o ricollegato il Wi-Fi
+gui-status-auto-refresh = Aggiornamento automatico { $enabled }.
+gui-auto-refresh-on = attivato
+gui-auto-refresh-off = disattivato
+
+## ---- Panoramica · topologia di routing (tre colonne: origini delle app → destinazioni delle regole → interfacce di uscita) ----
+gui-topo-col-source = ① Origini delle app
+gui-topo-col-rules = ② Regole · destinazioni
+gui-topo-col-egress = ③ Interfacce di uscita
+gui-topo-any-app = Tutte le app
+gui-topo-any-app-sub = qualsiasi processo
+gui-topo-source-note = Routing per app · non ancora supportato
+gui-topo-default-route = Route predefinita 0.0.0.0/0
+gui-topo-default-route-sub = intercetta tutto il traffico non abbinato
+gui-topo-system-tag = sistema
+gui-topo-default-egress = Uscita predefinita
+gui-topo-default-egress-sub = traffico che non corrisponde a nessuna regola
+gui-topo-default-none = Nessuna uscita predefinita
+gui-topo-fallback-tag = fallback
+gui-topo-egress-inuse = { $count } in uso
+gui-topo-egress-unused = Interfacce inutilizzate
+gui-topo-egress-unused-count = { $count }
+gui-topo-badge-stale = Obsoleta
+gui-topo-metric-default = metrica predefinita
+gui-topo-rule-count = { $count }
+gui-topo-detail-title = Come leggere questa mappa
+gui-topo-detail-sub = Tre colonne = un percorso completo del traffico
+gui-topo-detail-body = La colonna di sinistra sono tutte le app; il traffico entra nella colonna centrale, trova una regola dall'alto verso il basso ed esce da un'interfaccia nella colonna di destra. Colore della linea = interfaccia di uscita; tratteggiata = disabilitata, obsoleta o route di fallback.
+gui-topo-detail-hint = Passa il mouse per evidenziare un percorso; fai clic per fissarlo, clicca di nuovo per rimuoverlo.
+gui-topo-detail-note = «Gestisci regole» modifica la colonna centrale; «Interfacce di rete» cambia l'uscita predefinita in basso.
+gui-topo-kind-source = origine del traffico · colonna di sinistra
+gui-topo-kind-rule = regola · colonna centrale
+gui-topo-kind-egress = interfaccia di uscita · colonna di destra
+gui-topo-kind-default-route = route predefinita · fondo della colonna centrale
+gui-topo-kind-default-egress = uscita predefinita · fondo della colonna di destra
+gui-topo-kind-unused = interfacce inutilizzate · fondo della colonna di destra
+gui-topo-row-scope = Ambito
+gui-topo-row-state = Stato
+gui-topo-row-priority = Priorità
+gui-topo-row-rules = Regole
+gui-topo-row-address = Indirizzo
+gui-topo-row-kind = Tipo
+gui-topo-row-gateway = Gateway
+gui-topo-row-target = Destinazione
+gui-topo-row-source = Origine
+gui-topo-row-egress = Uscita
+gui-topo-value-lowest = più bassa · fallback
+gui-topo-value-none = nessuna
+gui-topo-rule-hint = Il traffico per { $target } esce da { $interface }.
+gui-topo-rule-disabled-hint = Disabilitata: conservata nella configurazione, non applicata alla tabella di routing.
+gui-topo-rule-stale-hint = L'interfaccia di uscita non esiste più; riapplicala dalla scheda «Regole di routing».
+gui-topo-rule-nometric = predefinita del sistema
+gui-topo-iface-rules = { $count } regola/e indirizzano il traffico su questa interfaccia.
+gui-topo-iface-unused = Non usata da nessuna regola; impostala come uscita predefinita nella scheda «Interfacce di rete».
+gui-topo-default-hint = L'uscita predefinita è determinata dalle metriche di sistema; cambiala nella scheda «Interfacce di rete».
+gui-topo-graph-label = Topologia di routing: origini delle app → destinazioni delle regole → interfacce di uscita
+gui-topo-source-hint = Le regole corrispondono per indirizzo di destinazione, quindi tutte le app condividono le stesse regole; il routing per processo non è ancora supportato.
+gui-topo-none-rules = Ancora nessuna regola: fai clic su «Gestisci regole» qui sopra per crearne una.

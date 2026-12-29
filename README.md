@@ -18,7 +18,7 @@ WishRoute 是一个用 Rust 编写的网络接口策略管理工具，支持查�
 - **多后端支持**: Windows (IP Helper)、Linux (rtnetlink)、macOS；动态平台插件 (`wishroute-plugin-<os>`) 经 ABI 版本与接口哈希校验后加载，校验失败则回退内置后端并如实上报
 - **图形界面**: Teksilo GUI，包含总览 / 网络接口 / 路由规则 / 设置四个视图，界面语言与 CLI 共享
 - **按需提权**: 读操作无需权限；写操作权限不足时触发系统提权（Windows UAC / Linux sudo），用户确认后执行，失败不吞掉
-- **国际化**: 中文 (zh-CN) / 英文 (en-US)，CLI `--lang` 与 GUI 语言选择器共享并持久化
+- **国际化**: 内置 12 种主要语言（中 / 英 / 日 / 韩 / 德 / 法 / 西 / 葡 / 俄 / 意 / 阿拉伯 / 繁体中文），并支持 exe 同级 `locales/` 目录自定义语言；CLI `--lang` 与 GUI 语言选择器共享并持久化
 - **模拟后端**: 用于测试与演示的 MockBackend
 
 ## 快速开始
@@ -198,7 +198,20 @@ netsh interface ipv4 set interface "WLAN" metric=35
 
 ## 国际化
 
-支持 `zh-CN` 与 `en-US`，资源位于 `locales/`，CLI 与 GUI 共用 `.ftl` 文本。语言优先级：`--lang` > `LANG`/`LC_ALL` > 配置文件 > 默认值。
+**内置主要语言**（编译期嵌入，CLI 与 GUI 共用 `locales/<locale>/main.ftl`）：
+
+`zh-CN`（简体中文）、`zh-TW`（繁體中文）、`en-US`（English）、`ja-JP`（日本語）、`ko-KR`（한국어）、`de-DE`（Deutsch）、`fr-FR`（Français）、`es-ES`（Español）、`pt-BR`（Português）、`ru-RU`（Русский）、`it-IT`（Italiano）、`ar-SA`（العربية）。
+
+**自定义语言（exe 同级 `locales/` 目录）**：程序启动时扫描可执行文件旁边的 `locales/` 目录（可用环境变量 `WISHROUTE_LOCALES_DIR` 覆盖），支持两种布局：
+
+- `locales/<locale>/main.ftl`：推荐，目录内可放多个 `.ftl` 文件，按文件名排序合并；
+- `locales/<locale>.ftl`：单文件。
+
+`<locale>` 是 BCP-47 标签（如 `eo`、`pt-PT`、`zh-Hant-TW`）。语法错误或非语言标签的文件/目录会被忽略并在 stderr 说明原因，不影响其它语言。扫描到的语言自动出现在 GUI 设置页的语言选择器（显示本地语言名），也可用 `--lang <locale>` 或配置文件 `lang` 指定；与内置同名的语言覆盖内置翻译，未翻译的键自动用内置内容补齐。缺键回退顺序：当前语言 → `en-US` → `zh-CN` → 键名。
+
+新增一种语言：把 `locales/en-US/main.ftl` 复制到 `wishroute.exe` 同级的 `locales/<locale>/main.ftl`，翻译等号右侧文本（保留键名与 `{ $变量 }` 占位符），重启程序即可。
+
+语言优先级：`--lang` > `LANG`/`LC_ALL` > 配置文件 > 默认值。
 
 ## 许可证
 

@@ -18,7 +18,7 @@ WishRoute is a network interface policy management tool written in Rust, support
 - **Multi-backend Support**: Windows (IP Helper), Linux (rtnetlink), macOS; dynamic platform plugins (`wishroute-plugin-<os>`) are loaded after ABI version and interface-hash validation, falling back to the built-in backend on failure with the reason reported
 - **Graphical User Interface**: Teksilo GUI with Overview / Network Interfaces / Routing Rules / Settings tabs, sharing the interface language with the CLI
 - **On-Demand Privilege Elevation**: Read operations require no privileges; write operations trigger system elevation when denied (Windows UAC / Linux sudo) and execute after user confirmation; failures are not swallowed
-- **Internationalization**: Chinese (zh-CN) / English (en-US); CLI `--lang` and the GUI language selector share and persist the configuration
+- **Internationalization**: 12 built-in major languages (Chinese / English / Japanese / Korean / German / French / Spanish / Portuguese / Russian / Italian / Arabic / Traditional Chinese), plus custom languages from a `locales/` folder next to the executable; CLI `--lang` and the GUI language selector share and persist the configuration
 - **Mock Backend**: MockBackend for testing and demonstration
 
 ## Quick Start
@@ -198,7 +198,20 @@ Write operations (set default exit, add/remove/enable/disable rules) run as a no
 
 ## Internationalization
 
-Supports `zh-CN` and `en-US`, resources under `locales/`, shared `.ftl` texts between CLI and GUI. Language priority: `--lang` > `LANG`/`LC_ALL` > config file > default.
+**Built-in major languages** (embedded at compile time; CLI and GUI share `locales/<locale>/main.ftl`):
+
+`zh-CN` (简体中文), `zh-TW` (繁體中文), `en-US` (English), `ja-JP` (日本語), `ko-KR` (한국어), `de-DE` (Deutsch), `fr-FR` (Français), `es-ES` (Español), `pt-BR` (Português), `ru-RU` (Русский), `it-IT` (Italiano), `ar-SA` (العربية).
+
+**Custom languages (a `locales/` folder next to the executable)**: on startup the program scans the `locales/` folder beside the executable (override with the `WISHROUTE_LOCALES_DIR` environment variable). Two layouts are accepted:
+
+- `locales/<locale>/main.ftl` (recommended; a folder may hold several `.ftl` files, merged in file-name order);
+- `locales/<locale>.ftl` (single file).
+
+`<locale>` is a BCP-47 tag such as `eo`, `pt-PT`, or `zh-Hant-TW`. Files/folders with syntax errors or non-locale names are ignored with a message on stderr and do not affect other languages. Discovered languages automatically appear in the GUI Settings language selector (shown with their endonym) and can be selected with `--lang <locale>` or the config file's `lang`. A custom locale with the same tag as a built-in one overrides it; keys it does not translate are filled from the built-in catalogue. Missing-key fallback order: current locale → `en-US` → `zh-CN` → the key itself.
+
+To add a language: copy `locales/en-US/main.ftl` to `locales/<locale>/main.ftl` next to `wishroute.exe`, translate the text after `=` (keep keys and `{ $variable }` placeholders), and restart the app.
+
+Language priority: `--lang` > `LANG`/`LC_ALL` > config file > default.
 
 ## License
 

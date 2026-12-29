@@ -1,0 +1,202 @@
+## WishRoute CLI / GUI recursos de mensagens compartilhados (pt-BR)
+## Convenção de local: a macro tr! do teksilo lê <manifest>/locales/en-US/ em tempo de compilação para validar as chaves.
+
+app-title = Gerenciador de Políticas de Interfaces de Rede
+
+error-permission-denied = Permissão negada: é necessário elevar privilégios para alterar as configurações de rede
+error-unsupported-operation = Operação não suportada: { $detail }
+error-interface-not-found = Interface não encontrada: { $detail }
+error-invalid-target = Destino inválido: { $detail }
+error-rule-not-found = Regra não encontrada: { $detail }
+error-execution-failed = Falha na execução: { $detail }
+error-non-convergent = O estado não convergiu: { $detail }
+error-plugin-load-failed = Falha ao carregar o plugin: { $detail }
+error-abi-mismatch = Versão de ABI incompatível: { $detail }
+error-config-error = Erro de configuração: { $detail }
+error-elevation-cancelled = A confirmação do UAC foi cancelada; a operação não foi executada.
+error-elevation-failed = Falha na elevação: { $detail }
+error-unknown = Erro desconhecido: { $detail }
+
+cmd-list-header = Interfaces de rede
+cmd-list-default = padrão
+cmd-list-up = ativa
+cmd-list-down = desconectada
+cmd-list-empty = Nenhuma interface de rede encontrada.
+cmd-list-hidden-bindings = ({ $count } ligações de filtro NDIS ocultas; use --verbose para mostrar todas)
+
+cmd-status-default = Interface padrão
+cmd-status-default-none = (nenhuma)
+cmd-status-rules = Regras de destino
+cmd-status-no-rules = (nenhuma regra de destino)
+
+cmd-set-default-applied = A interface padrão agora é { $interface }.
+cmd-rule-add-applied = Regra adicionada: { $target } → { $interface }
+cmd-rule-remove-applied = Regra removida: { $rule }
+cmd-rule-enable-applied = Regra ativada: { $target }
+cmd-rule-disable-applied = Regra desativada: { $target } (mantida na configuração)
+cmd-rule-apply-none = Todas as regras ativadas já estão presentes na tabela do sistema.
+cmd-rule-apply-applied = { $count } regra(s) reaplicada(s).
+cmd-rule-persist-applied = Regra salva na configuração: { $target } → { $interface }
+cmd-rule-list-header = Regras persistentes
+cmd-rule-list-empty = (nenhuma regra persistente)
+cmd-rule-state-active = ativa
+cmd-rule-state-disabled = desativada
+cmd-rule-state-stale = obsoleta (ausente no sistema)
+cmd-report-header = Relatório de execução
+cmd-report-applied = aplicada
+cmd-report-failed = falhou: { $reason }
+cmd-report-rejected = rejeitada: { $reason }
+cmd-report-non-convergent = não convergiu: { $reason }
+cmd-compensation-succeeded = Compensado: estado anterior restaurado.
+cmd-compensation-failed = Falha na compensação: { $reason }
+cmd-compensation-not-needed = Nenhuma compensação necessária.
+
+cmd-gui-pending = A interface gráfica está conectada à janela do Teksilo.
+
+cli-elevation-sudo = Privilégios de administrador são necessários. Execute este comando novamente com sudo.
+gui-elevation-required = Privilégios de administrador são necessários; uma caixa de autorização gráfica será exibida.
+
+gui-app-title = Gerenciador de Políticas de Interfaces de Rede
+gui-interfaces = Interfaces de rede
+gui-default-interface = Interface de rede padrão
+gui-set-default = Definir como padrão
+gui-rule-target = IP / CIDR de destino
+gui-rule-interface = Interface de saída
+gui-rule-metric = Métrica
+gui-rule-id = ID da regra
+gui-add-rule = Adicionar regra
+gui-remove-rule = Remover regra
+gui-rules = Regras de destino
+gui-refresh = Atualizar
+gui-language = Idioma
+gui-status-need-elevation = Privilégios de administrador são necessários para alterar as configurações de rede.
+gui-status-rule-added = Regra adicionada: { $target } → { $interface }
+gui-status-rule-removed = Regra removida: { $rule }
+gui-status-default-changed = Interface padrão alterada para { $interface }
+gui-status-idle = Pronto.
+gui-status-refreshed = Lista de interfaces atualizada.
+gui-unsupported-policy-rule = Esta plataforma não possui uma tabela de regras de política separada; rotas estáticas serão usadas.
+
+## ---- Redesenho da UI (plano A): navegação / visão geral / interfaces / regras / configurações ----
+gui-nav-overview = Visão geral
+gui-nav-interfaces = Interfaces de rede
+gui-nav-rules = Regras de roteamento
+gui-nav-settings = Configurações
+gui-overview-sub = Aplicativos → regras → saída: o tráfego em um só lugar
+gui-overview-card-default = Saída padrão atual
+gui-overview-card-rules = Regras de destino
+gui-overview-card-backend = Backend
+gui-overview-none = (nenhuma saída padrão definida)
+gui-overview-rules-summary = { $total } no total · { $active } ativa(s)
+gui-overview-recent = Atividade recente
+gui-overview-quick = Ações rápidas
+gui-overview-refresh-all = Atualizar tudo
+gui-overview-manage-rules = Gerenciar regras
+gui-hist-success = OK
+gui-hist-failure = FALHA
+gui-hist-info = INFO
+gui-interfaces-sub = Clique em „Definir como padrão“ na linha para alternar a saída padrão global
+gui-iface-count = { $count } interface(s)
+gui-iface-current-default = Padrão atual
+gui-rules-sub = Rotas de política que vinculam um IP/CIDR de destino a uma interface de saída
+gui-rules-col-enabled = Ativada
+gui-rules-col-system = Estado do sistema
+gui-rules-col-action = Ações
+gui-metric-none = —
+gui-add-rule-hint = Vincule uma interface de saída a um IP/CIDR de destino; deixe a métrica vazia para usar a padrão do sistema.
+gui-rule-target-placeholder = ex.: 1.1.1.0/24 ou 8.8.8.8
+gui-rule-metric-placeholder = vazio = padrão do sistema
+gui-cancel = Cancelar
+gui-confirm-add = Adicionar
+gui-confirm-delete = Excluir
+gui-delete-rule-title = Remover regra
+gui-delete-rule-text = Remover a regra { $target } → { $interface }? Ela também será removida da tabela de roteamento do sistema.
+gui-error-no-interface = Selecione uma interface de saída
+gui-settings-sub = Idioma da interface e informações do backend
+gui-settings-backend = Backend
+gui-settings-language-desc = Entra em vigor imediatamente e é salvo no arquivo de configuração
+gui-settings-version = Versão
+gui-app-version = wishroute { $version }
+
+## ---- Legibilidade dos adaptadores / elegibilidade / atualização automática ----
+gui-iface-kind-wifi = Wi-Fi
+gui-iface-kind-ethernet = Cabeada
+gui-iface-kind-loopback = Loopback
+gui-iface-kind-tunnel = Túnel
+gui-iface-kind-virtual = NIC virtual
+gui-iface-kind-cellular = Celular
+gui-iface-kind-dialup = Discagem
+gui-iface-kind-other = Outra
+gui-iface-kind-binding = Ligação de driver
+gui-iface-count-hidden = { $count } interface(s) ({ $hidden } ligações de driver ocultas)
+gui-iface-dormant = Preparando
+gui-iface-network = Rede
+gui-iface-gateway = Gateway
+gui-iface-blocked-down = link não está pronto
+gui-iface-blocked-no-gateway = sem gateway IPv4
+gui-iface-blocked-other = não pode ser definida como padrão no momento
+gui-iface-refresh-failed = Falha ao atualizar: { $detail } (a lista abaixo pode estar desatualizada)
+gui-status-waiting-uac = Aguardando aprovação do UAC...
+gui-rules-reapply = Reaplicar regras obsoletas
+gui-rules-reapply-none = Nenhuma regra precisa ser reaplicada.
+gui-status-rules-reapplied = { $count } regra(s) reaplicada(s).
+gui-settings-refresh = Atualização de estado
+gui-settings-auto-refresh = Atualização automática
+gui-settings-auto-refresh-desc = Relê as NICs e as rotas a cada 5 segundos, sem atualização manual ao conectar ou reconectar o Wi-Fi
+gui-status-auto-refresh = Atualização automática { $enabled }.
+gui-auto-refresh-on = ativada
+gui-auto-refresh-off = desativada
+
+## ---- Visão geral · topologia de roteamento (três colunas: origens dos aplicativos → destinos das regras → interfaces de saída) ----
+gui-topo-col-source = ① Origens dos aplicativos
+gui-topo-col-rules = ② Regras · destinos
+gui-topo-col-egress = ③ Interfaces de saída
+gui-topo-any-app = Todos os aplicativos
+gui-topo-any-app-sub = qualquer processo
+gui-topo-source-note = Roteamento por aplicativo · ainda não suportado
+gui-topo-default-route = Rota padrão 0.0.0.0/0
+gui-topo-default-route-sub = captura todo o tráfego sem correspondência
+gui-topo-system-tag = sistema
+gui-topo-default-egress = Saída padrão
+gui-topo-default-egress-sub = tráfego que não corresponde a nenhuma regra
+gui-topo-default-none = Sem saída padrão
+gui-topo-fallback-tag = reserva
+gui-topo-egress-inuse = { $count } em uso
+gui-topo-egress-unused = Interfaces não utilizadas
+gui-topo-egress-unused-count = { $count }
+gui-topo-badge-stale = Obsoleta
+gui-topo-metric-default = métrica padrão
+gui-topo-rule-count = { $count }
+gui-topo-detail-title = Como ler este mapa
+gui-topo-detail-sub = Três colunas = um caminho completo do tráfego
+gui-topo-detail-body = A coluna da esquerda representa todos os aplicativos; o tráfego entra na coluna do meio, encontra uma regra de cima para baixo e sai por uma interface na coluna da direita. Cor da linha = interface de saída; tracejado = desativada, obsoleta ou rota de reserva.
+gui-topo-detail-hint = Passe o mouse para destacar um caminho; clique para fixar, clique novamente para limpar.
+gui-topo-detail-note = „Gerenciar regras“ edita a coluna do meio; „Interfaces de rede“ alterna a saída padrão na parte inferior.
+gui-topo-kind-source = origem do tráfego · coluna da esquerda
+gui-topo-kind-rule = regra · coluna do meio
+gui-topo-kind-egress = interface de saída · coluna da direita
+gui-topo-kind-default-route = rota padrão · base da coluna do meio
+gui-topo-kind-default-egress = saída padrão · base da coluna da direita
+gui-topo-kind-unused = interfaces não utilizadas · base da coluna da direita
+gui-topo-row-scope = Escopo
+gui-topo-row-state = Estado
+gui-topo-row-priority = Prioridade
+gui-topo-row-rules = Regras
+gui-topo-row-address = Endereço
+gui-topo-row-kind = Tipo
+gui-topo-row-gateway = Gateway
+gui-topo-row-target = Destino
+gui-topo-row-source = Origem
+gui-topo-row-egress = Saída
+gui-topo-value-lowest = mais baixa · reserva
+gui-topo-value-none = nenhuma
+gui-topo-rule-hint = O tráfego de { $target } sai por { $interface }.
+gui-topo-rule-disabled-hint = Desativada: mantida na configuração, não aplicada à tabela de roteamento.
+gui-topo-rule-stale-hint = A interface de saída desapareceu; reaplique-a na aba „Regras de roteamento“.
+gui-topo-rule-nometric = padrão do sistema
+gui-topo-iface-rules = { $count } regra(s) direcionam o tráfego para esta interface.
+gui-topo-iface-unused = Não usada por nenhuma regra; defina-a como saída padrão na aba „Interfaces de rede“.
+gui-topo-default-hint = A saída padrão é decidida pelas métricas do sistema; altere-a na aba „Interfaces de rede“.
+gui-topo-graph-label = Topologia de roteamento: origens dos aplicativos → destinos das regras → interfaces de saída
+gui-topo-source-hint = As regras correspondem por endereço de destino, então todos os aplicativos compartilham as mesmas regras; o roteamento por processo ainda não é suportado.
+gui-topo-none-rules = Ainda não há regras: clique em „Gerenciar regras“ acima para criar uma.

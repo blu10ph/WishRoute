@@ -30,8 +30,41 @@ mod views;
 use topology::{TopoNode, TopologyData};
 use views::SharedUi;
 
-/// 支持的界面语言（与 CLI `--lang` 一致）。
-const LOCALES: [&str; 2] = ["zh-CN", "en-US"];
+/// 语言选择器的一项：`tag` 用于切换与持久化，`label` 是给用户看的本地语言名。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct LocaleOption {
+    pub(crate) tag: String,
+    pub(crate) label: String,
+}
+
+/// 当前可用语言（内置 + exe 同级 `locales/` 目录中扫描到的自定义语言）。
+pub(crate) fn locale_options() -> Vec<LocaleOption> {
+    crate::i18n::available_locales()
+        .into_iter()
+        .map(|tag| {
+            let endonym = tag
+                .parse::<LanguageIdentifier>()
+                .ok()
+                .and_then(|id| teksilo::i18n::language_endonym(&id));
+            let label = match endonym {
+                Some(name) if !name.is_empty() && name != tag => format!("{name} ({tag})"),
+                _ => tag.clone(),
+            };
+            LocaleOption { tag, label }
+        })
+        .collect()
+}
+
+/// 按标签找到对应选项；不在可用列表中时退回仅显示标签本身。
+pub(crate) fn locale_option_for(tag: &str) -> LocaleOption {
+    locale_options()
+        .into_iter()
+        .find(|option| option.tag == tag)
+        .unwrap_or_else(|| LocaleOption {
+            tag: tag.to_string(),
+            label: tag.to_string(),
+        })
+}
 
 /// “最近操作”历史最多保留的条数。
 const HISTORY_LIMIT: usize = 6;
@@ -159,33 +192,53 @@ pub(crate) struct RuleRowData {
 /// 启动图形界面。阻塞直到窗口关闭。
 ///
 /// `initial_tab` 为 `Some` 时启动后直接停在该视图（`gui --tab`），否则停在总览。
-pub fn launch(initial_tab: Option<TabKey>) -> Result<(), String> {
+/// `lang_override` 是显式的 `--lang` 参数，优先级高于配置文件里的 `lang`；
+/// 两者都没有时由 Teksilo 按系统语言自动匹配（含 exe 同级 `locales/` 里的自定义语言）。
+pub fn launch(initial_tab: Option<TabKey>, lang_override: Option<&str>) -> Result<(), String> {
     let service = Arc::new(CoreService::new(crate::backend::platform_default_backend()));
 
-    // 语言优先级与 CLI 一致：配置文件（GUI 语言选择器持久化处）> 系统 locale。
+    // 语言优先级与 CLI 一致：--lang > 配置文件（GUI 语言选择器持久化处）> 系统 locale。
     let config = crate::config::load_config().unwrap_or_default();
-    let user_locale = config
-        .lang
-        .as_deref()
+    let user_locale = lang_override
         .map(crate::i18n::normalize_locale)
+        .or_else(|| config.lang.as_deref().map(crate::i18n::normalize_locale))
         .and_then(|l| l.parse::<LanguageIdentifier>().ok());
+
+    // 语言目录 = 内置主要语言 + exe 同级 `locales/` 目录里的自定义语言。
+    // 目录本身是进程级静态数据，编译进 I18nConfig 时只需把条目列表提升为 'static。
+    let catalog = crate::i18n::catalog();
+    let compile_entries: Vec<(&'static str, &'static [&'static str])> = catalog
+        .entries()
+        .iter()
+        .map(|entry| (entry.tag, entry.resources))
+        .collect();
+    let compile_entries: &'static [(&'static str, &'static [&'static str])] =
+        Box::leak(compile_entries.into_boxed_slice());
+    let supported_locales: Vec<LanguageIdentifier> = catalog
+        .entries()
+        .iter()
+        .filter_map(|entry| entry.tag.parse().ok())
+        .collect();
 
     let i18n = I18nConfig::new()
         // 框架自身的翻译键（菜单、编辑快捷键等），补齐 widget bundle。
         .framework_locales(teksilo::widgets::framework_locales())
-        .compile_in(&[
-            ("en-US", &[include_str!("../../locales/en-US/main.ftl")]),
-            ("zh-CN", &[include_str!("../../locales/zh-CN/main.ftl")]),
-        ])
+        .compile_in(compile_entries)
         .user_locale(user_locale)
-        .supported_locales(LOCALES.iter().filter_map(|l| l.parse().ok()));
+        .supported_locales(supported_locales);
+
+    // 窗口标题跟随 Teksilo 解析出的初始语言（配置 / 系统语言），避免标题与界面语言不一致。
+    let window_title = {
+        let initial = teksilo::i18n::I18nManager::resolve_initial_locale(&i18n);
+        crate::i18n::I18n::new(&initial.to_string()).tr("gui-app-title")
+    };
 
     TeksiloAppBuilder::new()
         .theme(fluent::light())
         .i18n(i18n)
         .initial_window(
             WindowConfig::new()
-                .title(crate::i18n::tr("gui-app-title"))
+                .title(window_title)
                 .size(1080, 720)
                 // 左侧导航约 132 + 页面内边距 + 接口行的宽度预算需要约 1000px；
                 // 再窄内容就要被裁，所以直接限制窗口的最小尺寸。
@@ -425,9 +478,10 @@ impl Widget for AppWindow {
                 .unwrap_or_default()
                 .auto_refresh_enabled(),
         );
-        let lang_selected: Signal<Option<String>> = ctx.signal(
+        let lang_selected: Signal<Option<LocaleOption>> = ctx.signal(
             // 初始值 = 当前激活 locale，语言框与界面语言保持一致。
-            teksilo::i18n::current_locale().map(|s| s.get().to_string()),
+            teksilo::i18n::current_locale()
+                .map(|s| locale_option_for(&s.get().to_string())),
         );
         // 四个视图的 TabId 在构造期分配（测试可直接指定初始页，
         // “管理规则”等跨视图跳转也用它）。
@@ -1012,5 +1066,49 @@ mod tests {
         let bounds = tree.bounds(id);
         assert!(bounds.width > 0.0, "width should be positive");
         assert!(bounds.height > 0.0, "height should be positive");
+    }
+
+    /// 语言选择器的数据源来自语言目录：内置主要语言都在，且标签带有语言本地名。
+    #[test]
+    fn locale_options_cover_builtin_languages() {
+        let options = locale_options();
+        for tag in [
+            "zh-CN", "zh-TW", "en-US", "ja-JP", "ko-KR", "de-DE", "fr-FR", "es-ES",
+            "pt-BR", "ru-RU", "it-IT", "ar-SA",
+        ] {
+            let option = options
+                .iter()
+                .find(|option| option.tag == tag)
+                .unwrap_or_else(|| panic!("missing locale option {tag}"));
+            assert!(!option.label.is_empty(), "{tag}: empty label");
+            assert!(option.label.contains(tag), "{tag}: label lacks tag: {}", option.label);
+        }
+        assert_eq!(options.first().map(|o| o.tag.as_str()), Some("zh-CN"));
+    }
+
+    /// Teksilo 的 I18nManager 用同一份语言目录构建后，可以切换到每一种内置语言并解析出文本。
+    #[test]
+    fn teksilo_i18n_config_loads_all_catalog_locales() {
+        let catalog = crate::i18n::catalog();
+        let compile: Vec<(&'static str, &'static [&'static str])> = catalog
+            .entries()
+            .iter()
+            .map(|entry| (entry.tag, entry.resources))
+            .collect();
+        let cfg = I18nConfig::new()
+            .framework_locales(teksilo::widgets::framework_locales())
+            .compile_in(&compile)
+            .supported_locales(catalog.entries().iter().filter_map(|e| e.tag.parse().ok()));
+        let manager = teksilo::i18n::I18nManager::from_config(&cfg);
+        for entry in catalog.entries() {
+            manager
+                .set_locale(entry.tag.parse().expect("valid locale tag"));
+            let title = manager.resolve_app("gui-app-title", &[]);
+            assert_ne!(
+                title, "gui-app-title",
+                "{}: GUI title did not resolve",
+                entry.tag
+            );
+        }
     }
 }
