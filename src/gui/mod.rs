@@ -187,6 +187,8 @@ pub(crate) struct RuleRowData {
     pub(crate) enabled: bool,
     /// 系统路由表中当前是否存在。
     pub(crate) in_system: bool,
+    /// 会被更具体的系统直连网段抢先匹配的网段（`网段 (接口)` 列表）。
+    pub(crate) shadowed: Vec<String>,
 }
 
 /// 启动图形界面。阻塞直到窗口关闭。
@@ -285,6 +287,7 @@ fn refresh_state(
     interfaces_count: &Signal<String>,
     rules_big: &Signal<String>,
     rules_detail: &Signal<String>,
+    has_stale: &Signal<bool>,
     rule_iface: &Signal<Option<InterfaceInfo>>,
     refresh_error: &Signal<String>,
     status: &Signal<String>,
@@ -319,6 +322,17 @@ fn refresh_state(
 
             // 规则区数据源 = 持久化配置（用户意图）∪ 系统实际路由（NetMgmt），
             // 以确定性 rule_id 对齐：配置决定开关状态，系统决定“生效中”徽章。
+            // 系统直连网段（on-link）参与最长前缀匹配，用来提示被覆盖的规则。
+            let direct_subnets = crate::backend::observe::connected_subnets(&interfaces);
+            let shadowed_nets = |target: &str, interface: &str, enabled: bool| -> Vec<String> {
+                if !enabled {
+                    return Vec::new();
+                }
+                crate::backend::observe::shadowing_directs(target, interface, &direct_subnets)
+                    .iter()
+                    .map(|s| format!("{} ({})", s.network, s.interface))
+                    .collect()
+            };
             let config = crate::config::load_config().unwrap_or_default();
             let mut rows: Vec<RuleRowData> = Vec::new();
             for rule in &config.rules {
@@ -329,6 +343,7 @@ fn refresh_state(
                     .rules
                     .iter()
                     .any(|s| s.rule_id.to_string() == rule_id);
+                let shadowed = shadowed_nets(&rule.target, &rule.interface, rule.enabled);
                 rows.push(RuleRowData {
                     target: rule.target.clone(),
                     interface: rule.interface.clone(),
@@ -336,18 +351,23 @@ fn refresh_state(
                     rule_id,
                     enabled: rule.enabled,
                     in_system,
+                    shadowed,
                 });
             }
             for system_rule in &snapshot.rules {
                 let id = system_rule.rule_id.to_string();
                 if !rows.iter().any(|r| r.rule_id == id) {
+                    let target = system_rule.target.to_canonical_string();
+                    let interface = system_rule.interface.to_string();
+                    let shadowed = shadowed_nets(&target, &interface, true);
                     rows.push(RuleRowData {
-                        target: system_rule.target.to_canonical_string(),
-                        interface: system_rule.interface.to_string(),
+                        target,
+                        interface,
                         metric: system_rule.metric,
                         rule_id: id,
                         enabled: true,
                         in_system: true,
+                        shadowed,
                     });
                 }
             }
@@ -356,11 +376,30 @@ fn refresh_state(
                 rules_model.replace_all(rows.clone());
             }
 
+            // 进程级联网观测：活动 TCP 连接 → 规则核对（实际出口是否与规则一致）。
+            // 读取路径无需提权；刷新节奏由上面的自动刷新开关 / 5 秒节流和手动刷新统一控制。
+            let observe_rules: Vec<crate::backend::observe::RuleSpec> = rows
+                .iter()
+                .map(|r| crate::backend::observe::RuleSpec {
+                    rule_id: r.rule_id.clone(),
+                    target: r.target.clone(),
+                    interface: r.interface.clone(),
+                    enabled: r.enabled,
+                    in_system: r.in_system,
+                })
+                .collect();
+            let observation = crate::backend::observe::observe(
+                &interfaces,
+                &observe_rules,
+                snapshot.default_interface.as_ref().map(|id| id.as_str()),
+            );
+
             // 总览拓扑图的数据快照：内容不变时不写信号，避免每 5 秒重排一次。
             topology.set_if_changed(TopologyData {
                 rules: rows.clone(),
                 interfaces: interfaces.clone(),
                 default_interface: snapshot.default_interface.clone(),
+                observation,
             });
 
             // ---- 总览页：默认出口卡片 ----
@@ -405,6 +444,7 @@ fn refresh_state(
                 ))
                 .resolve_now(),
             );
+            has_stale.set(rows.iter().any(|r| r.enabled && !r.in_system));
             interfaces_count.set(if hidden_bindings > 0 {
                 tr!(gui_iface_count_hidden(
                     count = interfaces.len().to_string(),
@@ -469,6 +509,7 @@ impl Widget for AppWindow {
         let interfaces_count: Signal<String> = ctx.signal(String::new());
         let rules_big: Signal<String> = ctx.signal(String::new());
         let rules_detail: Signal<String> = ctx.signal(String::new());
+        let has_stale: Signal<bool> = ctx.signal(false);
         let target_input: Signal<String> = ctx.signal(String::new());
         let metric_input: Signal<String> = ctx.signal(String::new());
         let rule_iface: Signal<Option<InterfaceInfo>> = ctx.signal(None);
@@ -501,7 +542,9 @@ impl Widget for AppWindow {
         let topology: Signal<TopologyData> = ctx.signal(TopologyData::default());
         let topo_selected: Signal<Option<TopoNode>> = ctx.signal(None);
         let topo_hovered: Signal<Option<TopoNode>> = ctx.signal(None);
-        let topo_unused_open: Signal<bool> = ctx.signal(true);
+        // 未使用的接口在真实机器上可能有几十个（虚拟交换机、WAN Miniport 等），
+        // 默认展开会把三列拓扑拉出几屏，违背“一屏看清流量去向”；默认折叠，单击展开。
+        let topo_unused_open: Signal<bool> = ctx.signal(false);
 
         // 刷新：读路径无需提权。
         let refresh = {
@@ -516,6 +559,7 @@ impl Widget for AppWindow {
             let interfaces_count = interfaces_count.clone();
             let rules_big = rules_big.clone();
             let rules_detail = rules_detail.clone();
+            let has_stale = has_stale.clone();
             let rule_iface = rule_iface.clone();
             let refresh_error = refresh_error.clone();
             let status = status_text.clone();
@@ -539,6 +583,7 @@ impl Widget for AppWindow {
                     &interfaces_count,
                     &rules_big,
                     &rules_detail,
+                    &has_stale,
                     &rule_iface,
                     &refresh_error,
                     &status,
@@ -589,6 +634,7 @@ impl Widget for AppWindow {
             interfaces_count,
             rules_big,
             rules_detail,
+            has_stale,
             topology,
             topo_selected,
             topo_hovered,
@@ -1084,6 +1130,49 @@ mod tests {
             assert!(option.label.contains(tag), "{tag}: label lacks tag: {}", option.label);
         }
         assert_eq!(options.first().map(|o| o.tag.as_str()), Some("zh-CN"));
+    }
+
+    /// 虚拟适配器在 Windows 上仍上报为 Ethernet，界面展示时必须标成“虚拟网卡”
+    /// 而不是“有线”，同时不能把真实物理网卡误判进去。
+    #[test]
+    fn virtual_adapters_are_labelled_virtual_not_wired() {
+        let mk = |name: &str, desc: Option<&str>, kind: &str| InterfaceInfo {
+            id: InterfaceId::new(name),
+            name: name.into(),
+            kind: kind.into(),
+            addresses: Vec::new(),
+            is_default: false,
+            is_up: true,
+            is_dormant: false,
+            network_name: None,
+            description: desc.map(str::to_string),
+            link_speed_mbps: None,
+            index: 1,
+            gateway: None,
+        };
+        for info in [
+            mk("vEthernet (Default Switch)", Some("Hyper-V Virtual Ethernet Adapter"), "ethernet"),
+            mk("vSwitch (Default Switch)", Some("Hyper-V Virtual Switch Extension Adapter"), "ethernet"),
+            mk("VirtualBox Host-Only Network", Some("VirtualBox Host-Only Ethernet Adapter"), "ethernet"),
+            mk("本地连接* 10", Some("WAN Miniport (Network Monitor)"), "ethernet"),
+            mk("tap0", Some("TAP-Windows Adapter V9"), "ethernet"),
+        ] {
+            assert!(
+                views::iface_is_virtual(&info),
+                "{} should be shown as virtual",
+                info.name
+            );
+        }
+        assert!(!views::iface_is_virtual(&mk(
+            "以太网",
+            Some("Realtek PCIe GbE Family Controller"),
+            "ethernet"
+        )));
+        assert!(!views::iface_is_virtual(&mk(
+            "WLAN",
+            Some("Intel(R) Wi-Fi 6 AX200 160MHz"),
+            "wifi"
+        )));
     }
 
     /// Teksilo 的 I18nManager 用同一份语言目录构建后，可以切换到每一种内置语言并解析出文本。

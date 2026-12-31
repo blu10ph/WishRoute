@@ -4,8 +4,10 @@
 //! 布局绘制，事件处理器用同一份布局做命中测试——三者不会各算各的。
 //!
 //! 列内语义（自上而下 = 优先级从高到低）：
-//! - 左列：应用来源。首版不支持按应用分流，只画一个「所有应用」占位节点，
-//!   虚线连向每条规则，不假装有按进程的数据。
+//! - 左列：应用来源。上半部是实时观测到的联网程序（按进程聚合，连向它命中的
+//!   规则或默认路由；命中但实际出口不符时连线标红）；下半部保留「所有应用」
+//!   节点作为规则视角的兜底，虚线连向每条规则。没有观测数据（平台不支持 /
+//!   暂无活动连接 / 读取失败）时只显示「所有应用」节点并在下方说明原因。
 //! - 中列：规则（持久化配置 ∪ 系统路由），最底部固定是系统默认路由 `0.0.0.0/0`。
 //! - 右列：被规则引用的出口接口、最底部固定的默认出口（虚线连默认路由）、
 //!   再往下是可折叠的「未使用的接口」。
@@ -20,8 +22,12 @@ use teksilo::core::WidgetPlacement;
 use teksilo::prelude::*;
 use teksilo::tokens::{ColorTokens, TextStyle};
 
-use super::views::kind_label;
+use super::views::{iface_is_virtual, iface_kind_label};
 use super::RuleRowData;
+use crate::backend::observe::{
+    AppActivity, ConnStatus, ConnectedSubnet, ConnectionRow, Observation, connected_subnets,
+    direct_key,
+};
 use crate::model::{InterfaceId, InterfaceInfo};
 
 /// 出口接口的调色板（浅/深主题下都足够醒目的中间调）。
@@ -35,8 +41,22 @@ const HEADER_H: f32 = 24.0;
 const PANEL_PAD: f32 = 8.0;
 const CARD_GAP: f32 = 8.0;
 const RULE_H: f32 = 52.0;
-const IFACE_H: f32 = 58.0;
+// 接口名最多占两行（BodyBold 14/20），下面依次放网络名/类型、ifIndex 与直连网段。
+const IFACE_H: f32 = 92.0;
 const APP_H: f32 = 58.0;
+/// 中列系统直连网段区块：小标题高度 + 每张网段卡片高度与间距。
+const DIRECT_HEAD_H: f32 = 22.0;
+const DIRECT_H: f32 = 44.0;
+const DIRECT_GAP: f32 = 6.0;
+/// 没有规则时的空态提示高度（中列默认路由下方）。
+const EMPTY_NOTE_H: f32 = 30.0;
+/// 左列每个联网程序卡片的高度与间距。
+const APP_ITEM_H: f32 = 46.0;
+const APP_ITEM_GAP: f32 = 6.0;
+/// 左列最多展示的程序数；其余只计数，避免几十个后台程序把一屏拉成几屏。
+const MAX_VISIBLE_APPS: usize = 8;
+/// 「所有应用」卡片下方的说明区高度（观测状态 / 未显示数量）。
+const SOURCE_NOTE_H: f32 = 32.0;
 const SMALL_H: f32 = 48.0;
 const TOP: f32 = 2.0;
 const GAP_BEFORE_DEFAULT: f32 = 16.0;
@@ -55,15 +75,21 @@ pub(crate) struct TopologyData {
     pub(crate) rules: Vec<RuleRowData>,
     pub(crate) interfaces: Vec<InterfaceInfo>,
     pub(crate) default_interface: Option<InterfaceId>,
+    /// 最近一次进程级联网观测（活动 TCP 连接 → 规则核对）。
+    pub(crate) observation: Observation,
 }
 
 /// 拓扑里的可选中节点键。用稳定 ID 而不是下标：刷新后顺序变了也不会指错。
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) enum TopoNode {
-    /// 左列「所有应用」占位节点。
+    /// 左列「所有应用」占位节点（规则视角的兜底）。
     Source,
+    /// 观测到的联网程序节点，载荷为进程名。
+    App(String),
     /// 规则节点，载荷为 `RuleRowData::rule_id`。
     Rule(String),
+    /// 中列的系统直连网段（on-link），载荷为 `direct_key(network, interface)`。
+    Direct(String),
     /// 中列底部的系统默认路由。
     DefaultRoute,
     /// 出口接口节点，载荷为接口 ID。
@@ -103,6 +129,12 @@ pub(crate) struct TopoLayout {
     pub(crate) unused: Vec<usize>,
     pub(crate) default_iface: Option<usize>,
     pub(crate) unused_open: bool,
+    /// 本次布局纳入的系统直连网段（来自已连接接口的地址）。
+    pub(crate) directs: Vec<ConnectedSubnet>,
+    /// 中列「系统直连网段」小标题位置。
+    pub(crate) direct_head: Option<Rect>,
+    /// 没有规则时的空态说明位置。
+    pub(crate) rules_empty_note: Option<Rect>,
 }
 
 impl TopoLayout {
@@ -150,6 +182,15 @@ fn kind_abbr(kind: &str) -> &'static str {
     }
 }
 
+/// 节点图标里的两字母缩写；虚拟网卡与“有线”区分开。
+fn iface_abbr(info: &InterfaceInfo) -> &'static str {
+    if iface_is_virtual(info) {
+        "Vt"
+    } else {
+        kind_abbr(&info.kind)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 纯布局
 // ---------------------------------------------------------------------------
@@ -173,8 +214,8 @@ pub(crate) fn compute_layout(bounds: Rect, data: &TopologyData, unused_open: boo
     let gap1 = 38.0_f32;
     let gap2 = 44.0_f32;
     let inner = (usable - gap1 - gap2).max(200.0);
-    let w1 = (inner * 0.20).clamp(128.0, 172.0);
-    let mut w3 = (inner * 0.30).clamp(150.0, 260.0);
+    let w1 = (inner * 0.21).clamp(136.0, 180.0);
+    let mut w3 = (inner * 0.32).clamp(170.0, 280.0);
     if w1 + w3 + 120.0 > inner {
         w3 = (inner - w1 - 120.0).max(120.0);
     }
@@ -185,7 +226,12 @@ pub(crate) fn compute_layout(bounds: Rect, data: &TopologyData, unused_open: boo
     let top = y0 + TOP;
     let content_top = top + PANEL_PAD + HEADER_H;
 
-    // 接口分类：被规则引用的 → 规则出口；默认接口 → 默认出口节点；其余 → 未使用。
+    // 系统直连网段（on-link）：由已连接接口的地址/掩码生成，独立于规则与默认路由。
+    let directs = connected_subnets(&data.interfaces);
+
+    // 接口分类：被规则引用或承载直连网段的 → 在用；默认接口 → 默认出口节点；
+    // 其余 → 未使用。默认接口若只承载直连网段，直连边直接落到默认出口卡片，
+    // 避免右列出现两张同名接口卡；它被规则引用时仍按普通规则出口展示。
     let default_iface = data
         .default_interface
         .as_ref()
@@ -194,7 +240,9 @@ pub(crate) fn compute_layout(bounds: Rect, data: &TopologyData, unused_open: boo
     let mut used: Vec<(usize, usize)> = Vec::new();
     let mut unused: Vec<usize> = Vec::new();
     for (i, iface) in data.interfaces.iter().enumerate() {
-        if data.rules.iter().any(|r| r.interface == iface.name) {
+        let by_rule = data.rules.iter().any(|r| r.interface == iface.name);
+        let by_direct = directs.iter().any(|s| s.interface == iface.name);
+        if by_rule || (by_direct && default_iface != Some(i)) {
             let pal = used.len();
             used.push((i, pal));
         } else if default_iface != Some(i) {
@@ -204,14 +252,24 @@ pub(crate) fn compute_layout(bounds: Rect, data: &TopologyData, unused_open: boo
 
     let mut nodes: Vec<(TopoNode, Rect)> = Vec::new();
 
-    // ---- 左列：应用来源 ----
+    // ---- 左列：观测到的联网程序 → 所有应用兜底 ----
     let c1x = x1 + PANEL_PAD;
     let c1w = w1 - 2.0 * PANEL_PAD;
-    let source = Rect::new(c1x, content_top, c1w, APP_H);
+    let mut y = content_top;
+    let visible_apps = data.observation.apps.len().min(MAX_VISIBLE_APPS);
+    for app in data.observation.apps.iter().take(MAX_VISIBLE_APPS) {
+        let r = Rect::new(c1x, y, c1w, APP_ITEM_H);
+        nodes.push((TopoNode::App(app.process.clone()), r));
+        y += APP_ITEM_H + APP_ITEM_GAP;
+    }
+    if visible_apps > 0 {
+        y += 6.0;
+    }
+    let source = Rect::new(c1x, y, c1w, APP_H);
     nodes.push((TopoNode::Source, source));
-    let col1_bottom = source.bottom() + 8.0 + 32.0;
+    let col1_bottom = source.bottom() + 6.0 + SOURCE_NOTE_H;
 
-    // ---- 中列：规则 + 默认路由 ----
+    // ---- 中列：规则 + 默认路由 + 系统直连网段 ----
     let c2x = x2 + PANEL_PAD;
     let c2w = w2 - 2.0 * PANEL_PAD;
     let mut y = content_top;
@@ -227,7 +285,32 @@ pub(crate) fn compute_layout(bounds: Rect, data: &TopologyData, unused_open: boo
     }
     let default_route = Rect::new(c2x, y, c2w, SMALL_H);
     nodes.push((TopoNode::DefaultRoute, default_route));
-    let col2_bottom = default_route.bottom();
+    y = default_route.bottom();
+
+    // 没有规则时的空态说明：紧跟在默认路由下方，占位避免和直连网段卡片重叠。
+    let mut rules_empty_note = None;
+    if data.rules.is_empty() {
+        y += 8.0;
+        let note = Rect::new(c2x, y, c2w, EMPTY_NOTE_H);
+        rules_empty_note = Some(note);
+        y = note.bottom();
+    }
+
+    // 系统直连网段区块：紧跟在默认路由（及空态说明）之后。
+    let mut direct_head = None;
+    if !directs.is_empty() {
+        y += SEC_GAP;
+        let head = Rect::new(c2x, y, c2w, DIRECT_HEAD_H);
+        direct_head = Some(head);
+        y = head.bottom();
+        for subnet in &directs {
+            let r = Rect::new(c2x, y, c2w, DIRECT_H);
+            nodes.push((TopoNode::Direct(subnet.key()), r));
+            y += DIRECT_H + DIRECT_GAP;
+        }
+        y -= DIRECT_GAP;
+    }
+    let col2_bottom = y;
 
     // ---- 右列：规则出口 → 默认出口 → 未使用的接口 ----
     let c3x = x3 + PANEL_PAD;
@@ -313,6 +396,95 @@ pub(crate) fn compute_layout(bounds: Rect, data: &TopologyData, unused_open: boo
             }
         }
     }
+    // 系统直连网段：所有应用 → 直连网段 → 接口（默认接口未单独成卡时落到默认出口）。
+    for subnet in &directs {
+        let direct_node = TopoNode::Direct(subnet.key());
+        edges.push(TopoEdge {
+            from: TopoNode::Source,
+            to: Some(direct_node.clone()),
+            end: Point::new(0.0, 0.0),
+            tone: EdgeTone::Muted,
+            dashed: false,
+        });
+        let iface_pos = data
+            .interfaces
+            .iter()
+            .position(|x| x.name == subnet.interface);
+        let pal = iface_pos.and_then(|p| layout_pal_of(&used, p));
+        let target = iface_pos.and_then(|p| {
+            if layout_pal_of(&used, p).is_some() {
+                Some(TopoNode::Iface(data.interfaces[p].id.to_string()))
+            } else if default_iface == Some(p) {
+                Some(TopoNode::DefaultEgress)
+            } else {
+                None
+            }
+        });
+        if let Some(to) = target {
+            edges.push(TopoEdge {
+                from: direct_node,
+                to: Some(to),
+                end: Point::new(0.0, 0.0),
+                tone: pal.map(EdgeTone::Palette).unwrap_or(EdgeTone::Muted),
+                dashed: false,
+            });
+        }
+    }
+
+    // 观测到的程序 → 命中规则 / 直连网段 / 默认路由：把“实际走哪条路”画在图上。
+    for app in data.observation.apps.iter().take(MAX_VISIBLE_APPS) {
+        let app_key = TopoNode::App(app.process.clone());
+        for hit in &app.directs {
+            let key = direct_key(&hit.network, &hit.interface);
+            if !directs.iter().any(|s| s.key() == key) {
+                continue;
+            }
+            let pal = data
+                .interfaces
+                .iter()
+                .position(|x| x.name == hit.interface)
+                .and_then(|p| layout_pal_of(&used, p));
+            edges.push(TopoEdge {
+                from: app_key.clone(),
+                to: Some(TopoNode::Direct(key)),
+                end: Point::new(0.0, 0.0),
+                tone: pal.map(EdgeTone::Palette).unwrap_or(EdgeTone::Muted),
+                dashed: false,
+            });
+        }
+        for rid in &app.rules {
+            let Some(rule) = data.rules.iter().find(|r| &r.rule_id == rid) else {
+                continue;
+            };
+            let pal = data
+                .interfaces
+                .iter()
+                .position(|x| x.name == rule.interface)
+                .and_then(|p| layout_pal_of(&used, p));
+            let miss = app.miss_rules.iter().any(|m| m == rid);
+            let tone = if miss {
+                EdgeTone::Error
+            } else {
+                pal.map(EdgeTone::Palette).unwrap_or(EdgeTone::Muted)
+            };
+            edges.push(TopoEdge {
+                from: app_key.clone(),
+                to: Some(TopoNode::Rule(rid.clone())),
+                end: Point::new(0.0, 0.0),
+                tone,
+                dashed: miss || !(rule.enabled && rule.in_system),
+            });
+        }
+        if app.uses_default {
+            edges.push(TopoEdge {
+                from: app_key.clone(),
+                to: Some(TopoNode::DefaultRoute),
+                end: Point::new(0.0, 0.0),
+                tone: EdgeTone::Muted,
+                dashed: false,
+            });
+        }
+    }
     // 所有应用 → 默认路由：未命中任何规则的流量从这里兜底。
     edges.push(TopoEdge {
         from: TopoNode::Source,
@@ -339,6 +511,9 @@ pub(crate) fn compute_layout(bounds: Rect, data: &TopologyData, unused_open: boo
         unused,
         default_iface,
         unused_open,
+        directs,
+        direct_head,
+        rules_empty_note,
     }
 }
 
@@ -753,26 +928,55 @@ fn draw_all(
             StrokeStyle::solid(width)
         };
         canvas.stroke_path(&path, fade(tone, alpha), style);
-        canvas.fill_circle(p1, if dimmed && in_chain { 3.6 } else { 3.0 }, fade(tone, alpha.min(1.0)));
-    }
-
-    // 中列没有规则时的空态提示：画在默认路由卡片下方（仍在列面板内）。
-    if data.rules.is_empty()
-        && let Some(dr) = layout.rect_of(&TopoNode::DefaultRoute)
-    {
-        let col = &layout.cols[1];
-        let x = col.x + PANEL_PAD;
-        let y = dr.bottom() + 10.0;
-        let avail_h = col.bottom() - PANEL_PAD - y;
-        if avail_h >= 18.0 {
-            canvas.draw_paragraph(
-                &tr!(gui_topo_none_rules()).resolve_now(),
-                Rect::new(x, y, col.width - 2.0 * PANEL_PAD, avail_h),
+        if e.to.is_none() {
+            // 规则指向的出口接口已从系统中消失：断头处画一个带“!”的圆点，
+            // 否则虚线停在列间空隙里容易被误看成渲染残缺。
+            let end_color = fade(tone, alpha.min(1.0));
+            canvas.fill_circle(p1, 7.0, end_color);
+            let tw = measure(canvas, "!", &st.tiny, None);
+            let lh = line_h(&st.tiny);
+            put(
+                canvas,
+                "!",
+                p1.x - tw / 2.0,
+                p1.y - lh / 2.0,
+                tw + 2.0,
+                lh,
                 &st.tiny,
-                c.text_secondary,
-                Some(2),
+                Color::WHITE,
+            );
+        } else {
+            canvas.fill_circle(
+                p1,
+                if dimmed && in_chain { 3.6 } else { 3.0 },
+                fade(tone, alpha.min(1.0)),
             );
         }
+    }
+
+    // 中列没有规则时的空态提示：使用布局预留的位置，避免被直连网段卡片盖住。
+    if let Some(note) = layout.rules_empty_note {
+        canvas.draw_paragraph(
+            &tr!(gui_topo_none_rules()).resolve_now(),
+            note,
+            &st.tiny,
+            c.text_secondary,
+            Some(2),
+        );
+    }
+
+    // 中列「系统直连网段」小标题：放在连线之后、卡片之前。
+    if let Some(head) = layout.direct_head {
+        put(
+            canvas,
+            &tr!(gui_topo_direct_title()).resolve_now(),
+            head.x,
+            head.y + 2.0,
+            head.width,
+            18.0,
+            &st.small_bold,
+            c.text_secondary,
+        );
     }
 
     // 3) 节点
@@ -783,6 +987,19 @@ fn draw_all(
         };
         let lit = chain.is_some_and(|ch| ch.nodes.contains(key));
         draw_node(canvas, &b, key, *rect, data, layout, mul, lit);
+    }
+
+    // 左列「所有应用」下方：观测状态 / 未显示程序数量。
+    if let Some(src) = layout.rect_of(&TopoNode::Source)
+        && let Some((note, is_error)) = source_note(data)
+    {
+        canvas.draw_paragraph(
+            &note,
+            Rect::new(src.x, src.bottom() + 6.0, src.width, SOURCE_NOTE_H),
+            &st.tiny,
+            if is_error { c.text_error } else { c.text_secondary },
+            Some(3),
+        );
     }
 
     // 4) 详情面板
@@ -805,16 +1022,29 @@ fn draw_column_headers(canvas: &mut Canvas, b: &Brush, layout: &TopoLayout, data
         let w = col.width - 2.0 * PANEL_PAD;
         match i {
             0 => {
-                put(canvas, &title, x, y + 2.0, w, HEADER_H, &st.col, c.text_primary);
+                let apps = data.observation.apps.len();
+                if data.observation.supported && apps > 0 {
+                    let count = tr!(gui_topo_app_count(count = apps.to_string())).resolve_now();
+                    let cw = measure(canvas, &count, &st.tiny, Some(w * 0.5));
+                    put_right(canvas, &count, x + w, y + 5.0, w * 0.5, HEADER_H, &st.tiny, c.text_secondary);
+                    put(canvas, &title, x, y + 2.0, (w - cw - 8.0).max(16.0), HEADER_H, &st.col, c.text_primary);
+                } else {
+                    put(canvas, &title, x, y + 2.0, w, HEADER_H, &st.col, c.text_primary);
+                }
             }
             1 => {
-                let count = tr!(gui_topo_rule_count(count = data.rules.len().to_string())).resolve_now();
+                // 面板里实际有“规则卡片 + 底部默认路由卡片”，计数要把默认路由算进去，
+                // 否则标题写 3 条、面板里却摆着 4 张卡片。
+                let cards = data.rules.len() + 1;
+                let count = tr!(gui_topo_rule_count(count = cards.to_string())).resolve_now();
                 let cw = measure(canvas, &count, &st.tiny, Some(w * 0.4));
                 put_right(canvas, &count, x + w, y + 5.0, w * 0.4, HEADER_H, &st.tiny, c.text_secondary);
                 put(canvas, &title, x, y + 2.0, w - cw - 8.0, HEADER_H, &st.col, c.text_primary);
             }
             _ => {
-                let count = tr!(gui_topo_egress_inuse(count = layout.used.len().to_string())).resolve_now();
+                // 在用卡片 = 被规则引用的接口 + 默认出口卡片（有默认出口时）。
+                let in_use = layout.used.len() + usize::from(layout.default_iface.is_some());
+                let count = tr!(gui_topo_egress_inuse(count = in_use.to_string())).resolve_now();
                 let cw = measure(canvas, &count, &st.tiny, Some(w * 0.45));
                 put_right(canvas, &count, x + w, y + 5.0, w * 0.45, HEADER_H, &st.tiny, c.text_secondary);
                 put(canvas, &title, x, y + 2.0, w - cw - 8.0, HEADER_H, &st.col, c.text_primary);
@@ -837,6 +1067,11 @@ fn draw_node(
     let c = b.c;
     match key {
         TopoNode::Source => draw_source(canvas, b, rect, mul, lit),
+        TopoNode::App(process) => {
+            if let Some(app) = data.observation.apps.iter().find(|a| &a.process == process) {
+                draw_app(canvas, b, rect, app, mul, lit);
+            }
+        }
         TopoNode::Rule(id) => {
             if let Some(rule) = data.rules.iter().find(|r| &r.rule_id == id) {
                 let iface_pos = data.interfaces.iter().position(|x| x.name == rule.interface);
@@ -845,12 +1080,22 @@ fn draw_node(
                 draw_rule(canvas, b, rect, rule, pal, tone, mul, lit);
             }
         }
+        TopoNode::Direct(key) => {
+            if let Some(subnet) = layout.directs.iter().find(|s| s.key() == *key) {
+                let idx = data
+                    .interfaces
+                    .iter()
+                    .position(|i| i.name == subnet.interface);
+                let pal = idx.and_then(|p| layout.palette_of(p));
+                draw_direct(canvas, b, rect, subnet, pal, mul, lit);
+            }
+        }
         TopoNode::DefaultRoute => draw_default_route(canvas, b, rect, mul, lit),
         TopoNode::Iface(id) => {
             if let Some(iface) = data.interfaces.iter().find(|i| i.id.as_str() == id) {
                 let idx = data.interfaces.iter().position(|i| i.id.as_str() == id).unwrap_or(0);
                 let pal = layout.palette_of(idx);
-                draw_iface(canvas, b, rect, iface, pal, mul, lit);
+                draw_iface(canvas, b, rect, iface, pal, &layout.directs, mul, lit);
             }
         }
         TopoNode::DefaultEgress => {
@@ -931,14 +1176,124 @@ fn draw_source(canvas: &mut Canvas, b: &Brush, rect: Rect, mul: f32, lit: bool) 
         &st.tiny,
         fade(c.text_secondary, mul),
     );
-    // 卡片下方的说明：按应用分流暂未支持（最多两行）。
-    canvas.draw_paragraph(
-        &tr!(gui_topo_source_note()).resolve_now(),
-        Rect::new(rect.x, rect.bottom() + 6.0, rect.width, 32.0),
-        &st.tiny,
-        fade(c.text_secondary, mul),
-        Some(2),
+}
+
+/// 「所有应用」卡片下方的说明：观测不可用 / 读取失败 / 无活动连接 / 还有未显示的程序。
+/// 返回 (文本, 是否错误色)。有观测且全部程序都已显示时不需要说明。
+fn source_note(data: &TopologyData) -> Option<(String, bool)> {
+    let obs = &data.observation;
+    if let Some(err) = &obs.error {
+        return Some((
+            tr!(gui_topo_observe_failed(detail = err.clone())).resolve_now(),
+            true,
+        ));
+    }
+    if !obs.supported {
+        return Some((tr!(gui_topo_observe_unsupported()).resolve_now(), false));
+    }
+    if obs.apps.is_empty() {
+        return Some((tr!(gui_topo_observe_empty()).resolve_now(), false));
+    }
+    let hidden = obs.apps.len().saturating_sub(MAX_VISIBLE_APPS);
+    (hidden > 0).then(|| {
+        (
+            tr!(gui_topo_observe_more(count = hidden.to_string())).resolve_now(),
+            false,
+        )
+    })
+}
+
+/// 左列的联网程序卡片：进程名 + 连接数 / 规则核对摘要，颜色直接标出是否偏离。
+fn draw_app(canvas: &mut Canvas, b: &Brush, rect: Rect, app: &AppActivity, mul: f32, lit: bool) {
+    let c = b.c;
+    let st = b.st;
+    let (tone, summary) = if app.rule_miss > 0 {
+        (
+            c.text_error,
+            tr!(gui_topo_app_status_miss(
+                miss = app.rule_miss.to_string(),
+                total = app.total.to_string()
+            ))
+            .resolve_now(),
+        )
+    } else if app.rule_unknown > 0 {
+        (
+            c.text_secondary,
+            tr!(gui_topo_app_status_unknown(total = app.total.to_string())).resolve_now(),
+        )
+    } else if app.rule_ok > 0 {
+        (
+            c.text_success,
+            tr!(gui_topo_app_status_ok(
+                ok = app.rule_ok.to_string(),
+                total = app.total.to_string()
+            ))
+            .resolve_now(),
+        )
+    } else if app.direct > 0 {
+        (
+            c.accent,
+            tr!(gui_topo_app_status_direct(
+                direct = app.direct.to_string(),
+                total = app.total.to_string()
+            ))
+            .resolve_now(),
+        )
+    } else if app.default > 0 && app.other == 0 && app.unknown == 0 {
+        (
+            neutral(),
+            tr!(gui_topo_app_status_default(total = app.total.to_string())).resolve_now(),
+        )
+    } else if app.other > 0 {
+        (
+            neutral(),
+            tr!(gui_topo_app_status_other(total = app.total.to_string())).resolve_now(),
+        )
+    } else {
+        (
+            c.text_secondary,
+            tr!(gui_topo_app_status_unknown(total = app.total.to_string())).resolve_now(),
+        )
+    };
+    card(
+        canvas,
+        rect,
+        fade(c.surface_raised, mul),
+        fade(highlight_border(b, c.accent, lit), mul),
+        border_width(lit),
+        false,
     );
+    let icon = Rect::new(rect.x + 8.0, rect.y + 6.0, 18.0, 18.0);
+    draw_icon(canvas, icon, &app_icon_label(&app.process), fade(tone, mul), Color::WHITE, st);
+    put(
+        canvas,
+        &app.process,
+        icon.right() + 6.0,
+        rect.y + 5.0,
+        (rect.width - 32.0 - 8.0).max(16.0),
+        18.0,
+        &st.bold,
+        fade(c.text_primary, mul),
+    );
+    put(
+        canvas,
+        &summary,
+        rect.x + 8.0,
+        rect.y + 25.0,
+        (rect.width - 16.0).max(16.0),
+        15.0,
+        &st.tiny,
+        fade(tone, mul),
+    );
+}
+
+fn app_icon_label(process: &str) -> String {
+    process
+        .chars()
+        .next()
+        .and_then(|c| c.to_uppercase().next())
+        .map(|c| c.to_string())
+        .unwrap_or_else(|| "?".into())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -955,8 +1310,15 @@ fn draw_rule(
     let c = b.c;
     let st = b.st;
     let stale = rule.enabled && !rule.in_system;
+    let shadowed = rule.enabled && rule.in_system && !rule.shadowed.is_empty();
     let dim = if rule.enabled { mul } else { mul * 0.66 };
-    let base_border = if stale { c.border_error } else { c.border };
+    let base_border = if stale {
+        c.border_error
+    } else if shadowed {
+        c.text_warning
+    } else {
+        c.border
+    };
     card(
         canvas,
         rect,
@@ -973,6 +1335,8 @@ fn draw_rule(
         (tr!(cmd_rule_state_disabled()).resolve_now(), c.text_secondary)
     } else if stale {
         (tr!(gui_topo_badge_stale()).resolve_now(), c.text_error)
+    } else if shadowed {
+        (tr!(gui_topo_badge_shadowed()).resolve_now(), c.text_warning)
     } else {
         (tr!(cmd_rule_state_active()).resolve_now(), c.text_success)
     };
@@ -1082,11 +1446,11 @@ fn draw_default_route(canvas: &mut Canvas, b: &Brush, rect: Rect, mul: f32, lit:
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_iface(
+fn draw_direct(
     canvas: &mut Canvas,
     b: &Brush,
     rect: Rect,
-    iface: &InterfaceInfo,
+    subnet: &ConnectedSubnet,
     pal: Option<usize>,
     mul: f32,
     lit: bool,
@@ -1103,31 +1467,95 @@ fn draw_iface(
         false,
     );
     let icon = Rect::new(rect.x + 8.0, rect.y + 7.0, 18.0, 18.0);
-    draw_icon(canvas, icon, kind_abbr(&iface.kind), fade(tone, mul), Color::WHITE, st);
-
-    let kind = kind_label(&iface.kind);
-    let kw = measure(canvas, &kind, &st.tiny, Some(rect.width * 0.34));
+    draw_icon(canvas, icon, "L", fade(tone, mul), Color::WHITE, st);
+    let tag = tr!(gui_topo_direct_tag()).resolve_now();
+    let tw = measure(canvas, &tag, &st.tiny, Some(rect.width * 0.38));
     put_right(
         canvas,
-        &kind,
+        &tag,
         rect.right() - 8.0,
         rect.y + 8.0,
-        rect.width * 0.34,
+        rect.width * 0.38,
         15.0,
         &st.tiny,
-        fade(c.text_secondary, mul),
+        fade(tone, mul),
     );
     put(
         canvas,
-        &iface.name,
+        &subnet.network,
         icon.right() + 6.0,
-        rect.y + 7.0,
-        (rect.width - 32.0 - kw - 14.0).max(16.0),
+        rect.y + 6.0,
+        (rect.width - 32.0 - tw - 14.0).max(16.0),
         18.0,
         &st.bold,
         fade(c.text_primary, mul),
     );
+    put(
+        canvas,
+        &tr!(gui_topo_direct_via(interface = subnet.interface.clone())).resolve_now(),
+        rect.x + 8.0,
+        rect.y + 25.0,
+        rect.width - 16.0,
+        15.0,
+        &st.tiny,
+        fade(c.text_secondary, mul),
+    );
+}
 
+#[allow(clippy::too_many_arguments)]
+fn draw_iface(
+    canvas: &mut Canvas,
+    b: &Brush,
+    rect: Rect,
+    iface: &InterfaceInfo,
+    pal: Option<usize>,
+    directs: &[ConnectedSubnet],
+    mul: f32,
+    lit: bool,
+) {
+    let c = b.c;
+    let st = b.st;
+    let tone = pal.map(pal_color).unwrap_or_else(neutral);
+    card(
+        canvas,
+        rect,
+        fade(c.surface_raised, mul),
+        fade(highlight_border(b, tone, lit), mul),
+        border_width(lit),
+        false,
+    );
+    let icon = Rect::new(rect.x + 8.0, rect.y + 7.0, 18.0, 18.0);
+    draw_icon(canvas, icon, iface_abbr(iface), fade(tone, mul), Color::WHITE, st);
+
+    // 名称占满标题区并允许折成两行：第三列在 1080 宽窗口下只有约 180px，
+    // 老布局给右侧类型标签预留空间后名称只剩 ~100px，长虚拟网卡名全被
+    // 截成 "VirtualBox Ho..." / "vEthernet (De..." 无法区分。
+    canvas.draw_paragraph(
+        &iface.name,
+        Rect::new(
+            icon.right() + 6.0,
+            rect.y + 4.0,
+            (rect.width - 32.0 - 8.0).max(20.0),
+            40.0,
+        ),
+        &st.bold,
+        fade(c.text_primary, mul),
+        Some(2),
+    );
+
+    // 第二行：左侧网络名/地址，右侧类型标签（虚拟网卡显示为“虚拟网卡”）。
+    let kind = iface_kind_label(iface);
+    let kw = measure(canvas, &kind, &st.tiny, Some(rect.width * 0.42));
+    put_right(
+        canvas,
+        &kind,
+        rect.right() - 8.0,
+        rect.y + 44.0,
+        rect.width * 0.42,
+        15.0,
+        &st.tiny,
+        fade(c.text_secondary, mul),
+    );
     let net = iface
         .network_name
         .clone()
@@ -1137,8 +1565,8 @@ fn draw_iface(
         canvas,
         &net,
         rect.x + 8.0,
-        rect.y + 29.0,
-        rect.width - 16.0,
+        rect.y + 44.0,
+        (rect.width - 16.0 - kw - 8.0).max(20.0),
         15.0,
         &st.tiny,
         fade(c.text_secondary, mul),
@@ -1152,12 +1580,35 @@ fn draw_iface(
         canvas,
         &third,
         rect.x + 8.0,
-        rect.y + 43.0,
+        rect.y + 58.0,
         rect.width - 16.0,
         14.0,
         &st.tiny,
-        fade(c.text_disabled, mul),
+        fade(c.text_secondary, mul),
     );
+
+    let direct_nets: Vec<&str> = directs
+        .iter()
+        .filter(|s| s.interface == iface.name)
+        .map(|s| s.network.as_str())
+        .collect();
+    if !direct_nets.is_empty() {
+        let line = format!(
+            "{}: {}",
+            tr!(gui_topo_row_direct_subnets()).resolve_now(),
+            direct_nets.join(", ")
+        );
+        put(
+            canvas,
+            &line,
+            rect.x + 8.0,
+            rect.y + 73.0,
+            rect.width - 16.0,
+            14.0,
+            &st.tiny,
+            fade(c.text_secondary, mul),
+        );
+    }
 }
 
 fn draw_default_egress(
@@ -1353,26 +1804,111 @@ fn detail_info(
                 tr!(gui_topo_detail_note()).resolve_now(),
             ],
         },
-        Some(TopoNode::Source) => DetailInfo {
-            icon: Some(("A".into(), c.text_secondary)),
-            title: tr!(gui_topo_any_app()).resolve_now(),
-            sub: tr!(gui_topo_kind_source()).resolve_now(),
-            rows: vec![
-                (
-                    tr!(gui_topo_row_scope()).resolve_now(),
-                    format!(
-                        "{} · {}",
-                        tr!(gui_topo_any_app()).resolve_now(),
-                        tr!(gui_topo_any_app_sub()).resolve_now()
+        Some(TopoNode::Source) => {
+            let obs = &data.observation;
+            let state = if !obs.supported {
+                tr!(gui_topo_observe_unsupported()).resolve_now()
+            } else if let Some(err) = &obs.error {
+                tr!(gui_topo_observe_failed(detail = err.clone())).resolve_now()
+            } else if obs.apps.is_empty() {
+                tr!(gui_topo_observe_empty()).resolve_now()
+            } else {
+                tr!(gui_topo_app_count(count = obs.apps.len().to_string())).resolve_now()
+            };
+            DetailInfo {
+                icon: Some(("A".into(), c.text_secondary)),
+                title: tr!(gui_topo_any_app()).resolve_now(),
+                sub: tr!(gui_topo_kind_source()).resolve_now(),
+                rows: vec![
+                    (
+                        tr!(gui_topo_row_scope()).resolve_now(),
+                        format!(
+                            "{} · {}",
+                            tr!(gui_topo_any_app()).resolve_now(),
+                            tr!(gui_topo_any_app_sub()).resolve_now()
+                        ),
                     ),
+                    (tr!(gui_topo_row_state()).resolve_now(), state),
+                ],
+                paragraphs: vec![tr!(gui_topo_source_hint()).resolve_now()],
+            }
+        }
+        Some(TopoNode::App(process)) => {
+            let Some(app) = data.observation.apps.iter().find(|a| &a.process == process) else {
+                return default_detail(c);
+            };
+            let tone = if app.rule_miss > 0 {
+                c.text_error
+            } else if app.rule_ok > 0 {
+                c.text_success
+            } else if app.direct > 0 {
+                c.accent
+            } else {
+                neutral()
+            };
+            let mut rows = vec![
+                (
+                    tr!(gui_topo_row_connections()).resolve_now(),
+                    app.total.to_string(),
                 ),
                 (
-                    tr!(gui_topo_row_state()).resolve_now(),
-                    tr!(gui_topo_source_note()).resolve_now(),
+                    tr!(gui_topo_row_ok()).resolve_now(),
+                    app.rule_ok.to_string(),
                 ),
-            ],
-            paragraphs: vec![tr!(gui_topo_source_hint()).resolve_now()],
-        },
+                (
+                    tr!(gui_topo_row_miss()).resolve_now(),
+                    (app.rule_miss + app.rule_unknown).to_string(),
+                ),
+                (
+                    tr!(gui_topo_row_direct()).resolve_now(),
+                    app.direct.to_string(),
+                ),
+                (
+                    tr!(gui_topo_default_egress()).resolve_now(),
+                    app.default.to_string(),
+                ),
+            ];
+            if !app.pids.is_empty() {
+                let mut pids: Vec<String> = app.pids.iter().take(4).map(|p| p.to_string()).collect();
+                if app.pids.len() > 4 {
+                    pids.push("…".into());
+                }
+                rows.push(("PID".to_string(), pids.join(", ")));
+            }
+            let mut paragraphs = Vec::new();
+            if app.rule_miss > 0 {
+                paragraphs.push(
+                    tr!(gui_topo_app_miss_hint(count = app.rule_miss.to_string())).resolve_now(),
+                );
+            } else if app.rule_ok > 0 {
+                paragraphs.push(tr!(gui_topo_app_ok_hint()).resolve_now());
+            }
+            if app.direct > 0 {
+                paragraphs.push(
+                    tr!(gui_topo_app_direct_hint(count = app.direct.to_string())).resolve_now(),
+                );
+            }
+            paragraphs.push(tr!(gui_topo_app_hint()).resolve_now());
+            const SHOWN_CONNS: usize = 6;
+            for conn in app.connections.iter().take(SHOWN_CONNS) {
+                paragraphs.push(connection_text(conn));
+            }
+            if app.connections.len() > SHOWN_CONNS {
+                paragraphs.push(
+                    tr!(gui_topo_conn_more(
+                        count = (app.connections.len() - SHOWN_CONNS).to_string()
+                    ))
+                    .resolve_now(),
+                );
+            }
+            DetailInfo {
+                icon: Some((app_icon_label(&app.process), tone)),
+                title: app.process.clone(),
+                sub: tr!(gui_topo_kind_app()).resolve_now(),
+                rows,
+                paragraphs,
+            }
+        }
         Some(TopoNode::Rule(id)) => {
             let Some(rule) = data.rules.iter().find(|r| &r.rule_id == id) else {
                 return default_detail(c);
@@ -1384,40 +1920,90 @@ fn detail_info(
                 .metric
                 .map(|m| m.to_string())
                 .unwrap_or_else(|| tr!(gui_topo_rule_nometric()).resolve_now());
-            let hint = if !rule.enabled {
-                tr!(gui_topo_rule_disabled_hint()).resolve_now()
+            let shadowed = rule.enabled && rule.in_system && !rule.shadowed.is_empty();
+            let mut rows = vec![
+                (
+                    tr!(gui_rule_id()).resolve_now(),
+                    if rule.rule_id.is_empty() {
+                        none.clone()
+                    } else {
+                        rule.rule_id.clone()
+                    },
+                ),
+                (
+                    tr!(gui_topo_row_egress()).resolve_now(),
+                    rule.interface.clone(),
+                ),
+                (tr!(gui_rule_metric()).resolve_now(), metric),
+                (tr!(gui_topo_row_state()).resolve_now(), state_text(rule)),
+            ];
+            if shadowed {
+                rows.push((
+                    tr!(gui_topo_badge_shadowed()).resolve_now(),
+                    rule.shadowed.join(", "),
+                ));
+            }
+            let mut paragraphs = Vec::new();
+            if !rule.enabled {
+                paragraphs.push(tr!(gui_topo_rule_disabled_hint()).resolve_now());
             } else if !rule.in_system {
-                tr!(gui_topo_rule_stale_hint()).resolve_now()
+                paragraphs.push(tr!(gui_topo_rule_stale_hint()).resolve_now());
             } else {
-                tr!(
-                    gui_topo_rule_hint(
+                if shadowed {
+                    paragraphs.push(
+                        tr!(gui_topo_rule_shadow_hint(
+                            subnets = rule.shadowed.join(", "),
+                            interface = rule.interface.clone()
+                        ))
+                        .resolve_now(),
+                    );
+                }
+                paragraphs.push(
+                    tr!(gui_topo_rule_hint(
                         target = rule.target.clone(),
                         interface = rule.interface.clone()
-                    )
-                )
-                .resolve_now()
-            };
+                    ))
+                    .resolve_now(),
+                );
+            }
             DetailInfo {
                 icon: Some(("R".into(), tone)),
                 title: rule.target.clone(),
                 sub: tr!(gui_topo_kind_rule()).resolve_now(),
+                rows,
+                paragraphs,
+            }
+        }
+        Some(TopoNode::Direct(key)) => {
+            let Some(subnet) = layout.directs.iter().find(|s| s.key() == *key) else {
+                return default_detail(c);
+            };
+            let tone = data
+                .interfaces
+                .iter()
+                .position(|i| i.name == subnet.interface)
+                .and_then(|p| layout.palette_of(p))
+                .map(pal_color)
+                .unwrap_or_else(neutral);
+            DetailInfo {
+                icon: Some(("L".into(), tone)),
+                title: subnet.network.clone(),
+                sub: tr!(gui_topo_kind_direct()).resolve_now(),
                 rows: vec![
                     (
-                        tr!(gui_rule_id()).resolve_now(),
-                        if rule.rule_id.is_empty() {
-                            none.clone()
-                        } else {
-                            rule.rule_id.clone()
-                        },
+                        tr!(gui_topo_row_network()).resolve_now(),
+                        subnet.network.clone(),
                     ),
                     (
                         tr!(gui_topo_row_egress()).resolve_now(),
-                        rule.interface.clone(),
+                        subnet.interface.clone(),
                     ),
-                    (tr!(gui_rule_metric()).resolve_now(), metric),
-                    (tr!(gui_topo_row_state()).resolve_now(), state_text(rule)),
+                    (
+                        tr!(gui_topo_row_state()).resolve_now(),
+                        tr!(cmd_rule_state_active()).resolve_now(),
+                    ),
                 ],
-                paragraphs: vec![hint],
+                paragraphs: vec![tr!(gui_topo_direct_hint()).resolve_now()],
             }
         }
         Some(TopoNode::DefaultRoute) => {
@@ -1458,25 +2044,45 @@ fn detail_info(
                 .iter()
                 .filter(|r| r.interface == iface.name)
                 .count();
+            let direct_nets: Vec<String> = layout
+                .directs
+                .iter()
+                .filter(|s| s.interface == iface.name)
+                .map(|s| s.network.clone())
+                .collect();
             let used = layout.palette_of(idx).is_some();
             let tone = layout.palette_of(idx).map(pal_color).unwrap_or_else(neutral);
-            let (sub, hint) = if used {
-                (
-                    tr!(gui_topo_kind_egress()).resolve_now(),
-                    tr!(gui_topo_iface_rules(count = rules.to_string())).resolve_now(),
-                )
+            let (sub, paragraphs) = if used {
+                let mut paragraphs = Vec::new();
+                if rules > 0 {
+                    paragraphs.push(
+                        tr!(gui_topo_iface_rules(count = rules.to_string())).resolve_now(),
+                    );
+                }
+                if !direct_nets.is_empty() {
+                    paragraphs.push(
+                        tr!(gui_topo_iface_direct_hint(
+                            count = direct_nets.len().to_string()
+                        ))
+                        .resolve_now(),
+                    );
+                }
+                if paragraphs.is_empty() {
+                    paragraphs.push(tr!(gui_topo_iface_unused()).resolve_now());
+                }
+                (tr!(gui_topo_kind_egress()).resolve_now(), paragraphs)
             } else {
                 (
                     tr!(gui_topo_kind_unused()).resolve_now(),
-                    tr!(gui_topo_iface_unused()).resolve_now(),
+                    vec![tr!(gui_topo_iface_unused()).resolve_now()],
                 )
             };
             DetailInfo {
-                icon: Some((kind_abbr(&iface.kind).into(), tone)),
+                icon: Some((iface_abbr(iface).into(), tone)),
                 title: iface.name.clone(),
                 sub,
                 rows: vec![
-                    (tr!(gui_topo_row_kind()).resolve_now(), kind_label(&iface.kind)),
+                    (tr!(gui_topo_row_kind()).resolve_now(), iface_kind_label(iface)),
                     (
                         tr!(gui_topo_row_gateway()).resolve_now(),
                         iface.gateway.clone().unwrap_or_else(|| none.clone()),
@@ -1490,30 +2096,54 @@ fn detail_info(
                         iface.index.to_string(),
                     ),
                     (
+                        tr!(gui_topo_row_direct_subnets()).resolve_now(),
+                        if direct_nets.is_empty() {
+                            none.clone()
+                        } else {
+                            direct_nets.join(", ")
+                        },
+                    ),
+                    (
                         tr!(gui_topo_row_rules()).resolve_now(),
                         if rules == 0 { none.clone() } else { rules.to_string() },
                     ),
                 ],
-                paragraphs: vec![hint],
+                paragraphs,
             }
         }
         Some(TopoNode::DefaultEgress) => {
             let iface = layout.default_iface.and_then(|i| data.interfaces.get(i));
             let (title, rows) = match iface {
-                Some(i) => (
-                    i.name.clone(),
-                    vec![
-                        (tr!(gui_topo_row_kind()).resolve_now(), kind_label(&i.kind)),
-                        (
-                            tr!(gui_topo_row_gateway()).resolve_now(),
-                            i.gateway.clone().unwrap_or_else(|| none.clone()),
-                        ),
-                        (
-                            tr!(gui_topo_row_address()).resolve_now(),
-                            i.addresses.first().cloned().unwrap_or_else(|| none.clone()),
-                        ),
-                    ],
-                ),
+                Some(i) => {
+                    let direct_nets: Vec<&str> = layout
+                        .directs
+                        .iter()
+                        .filter(|s| s.interface == i.name)
+                        .map(|s| s.network.as_str())
+                        .collect();
+                    (
+                        i.name.clone(),
+                        vec![
+                            (tr!(gui_topo_row_kind()).resolve_now(), iface_kind_label(i)),
+                            (
+                                tr!(gui_topo_row_gateway()).resolve_now(),
+                                i.gateway.clone().unwrap_or_else(|| none.clone()),
+                            ),
+                            (
+                                tr!(gui_topo_row_address()).resolve_now(),
+                                i.addresses.first().cloned().unwrap_or_else(|| none.clone()),
+                            ),
+                            (
+                                tr!(gui_topo_row_direct_subnets()).resolve_now(),
+                                if direct_nets.is_empty() {
+                                    none.clone()
+                                } else {
+                                    direct_nets.join(", ")
+                                },
+                            ),
+                        ],
+                    )
+                }
                 None => (
                     tr!(gui_topo_default_none()).resolve_now(),
                     vec![(
@@ -1547,6 +2177,47 @@ fn detail_info(
     }
 }
 
+/// 单条连接的一行说明：远端地址、命中规则、期望与实际出口。
+fn connection_text(conn: &ConnectionRow) -> String {
+    let remote = conn.remote.to_string();
+    let actual = conn
+        .actual_interface
+        .clone()
+        .unwrap_or_else(|| tr!(gui_topo_value_none()).resolve_now());
+    match conn.status {
+        ConnStatus::RuleOk => tr!(gui_topo_conn_ok(remote = remote, iface = actual)).resolve_now(),
+        ConnStatus::RuleMiss => {
+            let expected = conn
+                .expected_interface
+                .clone()
+                .unwrap_or_else(|| tr!(gui_topo_value_none()).resolve_now());
+            tr!(gui_topo_conn_miss(remote = remote, expected = expected, actual = actual))
+                .resolve_now()
+        }
+        ConnStatus::Direct => {
+            let network = conn
+                .direct_network
+                .clone()
+                .unwrap_or_else(|| tr!(gui_topo_value_none()).resolve_now());
+            tr!(gui_topo_conn_direct(
+                remote = remote,
+                network = network,
+                iface = actual
+            ))
+            .resolve_now()
+        }
+        ConnStatus::Default => {
+            tr!(gui_topo_conn_default(remote = remote, iface = actual)).resolve_now()
+        }
+        ConnStatus::Other => {
+            tr!(gui_topo_conn_other(remote = remote, iface = actual)).resolve_now()
+        }
+        ConnStatus::RuleUnknown | ConnStatus::Unknown => {
+            tr!(gui_topo_conn_unknown(remote = remote)).resolve_now()
+        }
+    }
+}
+
 fn default_detail(_c: &ColorTokens) -> DetailInfo {
     DetailInfo {
         icon: None,
@@ -1564,6 +2235,7 @@ fn default_detail(_c: &ColorTokens) -> DetailInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::observe::DirectHit;
     use crate::model::InterfaceId;
 
     fn data() -> TopologyData {
@@ -1590,6 +2262,7 @@ mod tests {
                     rule_id: "rule-10.0.0.0/16".into(),
                     enabled: true,
                     in_system: true,
+                    shadowed: Vec::new(),
                 },
                 RuleRowData {
                     target: "172.16.0.0/12".into(),
@@ -1598,6 +2271,7 @@ mod tests {
                     rule_id: "rule-172.16.0.0/12".into(),
                     enabled: false,
                     in_system: false,
+                    shadowed: Vec::new(),
                 },
                 RuleRowData {
                     target: "192.168.9.0/24".into(),
@@ -1606,15 +2280,46 @@ mod tests {
                     rule_id: "rule-192.168.9.0/24".into(),
                     enabled: true,
                     in_system: false,
+                    shadowed: Vec::new(),
                 },
             ],
-            interfaces: vec![
-                iface(0, "eth0", "ethernet", true),
-                iface(1, "wlan0", "wifi", false),
-                iface(2, "vpn0", "tunnel", false),
-                iface(3, "eth1", "ethernet", false),
-            ],
+            interfaces: {
+                let mut list = vec![
+                    iface(0, "eth0", "ethernet", true),
+                    iface(1, "wlan0", "wifi", false),
+                    iface(2, "vpn0", "tunnel", false),
+                    iface(3, "eth1", "ethernet", false),
+                ];
+                // eth1 没有地址，保持为“未使用接口”，用于验证折叠区。
+                list[3].addresses.clear();
+                list
+            },
             default_interface: Some(InterfaceId::new("nic0")),
+            observation: Observation::default(),
+        }
+    }
+
+    fn app_activity(
+        process: &str,
+        total: usize,
+        rule_ok: usize,
+        rule_miss: usize,
+        default: usize,
+        rules: &[&str],
+        miss_rules: &[&str],
+        uses_default: bool,
+    ) -> AppActivity {
+        AppActivity {
+            process: process.into(),
+            pids: vec![42],
+            total,
+            rule_ok,
+            rule_miss,
+            default,
+            rules: rules.iter().map(|s| s.to_string()).collect(),
+            miss_rules: miss_rules.iter().map(|s| s.to_string()).collect(),
+            uses_default,
+            ..Default::default()
         }
     }
 
@@ -1643,8 +2348,8 @@ mod tests {
             }
         }
         assert!(layout.height >= 264.0);
-        assert_eq!(layout.used.len(), 2, "eth0 / vpn0 被规则引用");
-        assert_eq!(layout.unused.len(), 2, "wlan0 / eth1 未被引用且不是默认出口");
+        assert_eq!(layout.used.len(), 3, "eth0 / vpn0 被规则引用，wlan0 承载直连网段");
+        assert_eq!(layout.unused.len(), 1, "eth1 没地址且未被引用");
     }
 
     #[test]
@@ -1652,8 +2357,9 @@ mod tests {
         let data = data();
         let layout = compute_layout(Rect::new(0.0, 0.0, 900.0, 0.0), &data, true);
         // 3 条 Source→Rule + 2 条 Rule→Iface + 1 条断头
-        // + Source→DefaultRoute + DefaultRoute→DefaultEgress = 8
-        assert_eq!(layout.edges.len(), 8);
+        // + 3 条 Source→Direct + 3 条 Direct→Iface
+        // + Source→DefaultRoute + DefaultRoute→DefaultEgress = 14
+        assert_eq!(layout.edges.len(), 14);
         let source_to_default = layout
             .edges
             .iter()
@@ -1672,6 +2378,13 @@ mod tests {
             .filter(|e| e.from == TopoNode::DefaultRoute)
             .count();
         assert_eq!(default_edges, 1, "默认路由只有一条连向默认出口的虚线");
+        let direct_edges = layout
+            .edges
+            .iter()
+            .filter(|e| matches!(e.from, TopoNode::Direct(_)) && e.to.is_some())
+            .count();
+        assert_eq!(direct_edges, 3, "每个系统直连网段都要连向所属接口");
+        assert_eq!(layout.directs.len(), 3);
     }
 
     #[test]
@@ -1715,5 +2428,158 @@ mod tests {
         assert!(chain.nodes.contains(&TopoNode::Rule("rule-10.0.0.0/16".into())));
         assert!(chain.nodes.contains(&TopoNode::Source));
         assert!(!chain.nodes.contains(&TopoNode::Iface("nic2".into())));
+    }
+
+    #[test]
+    fn app_nodes_sit_above_source_and_connect_to_matched_rule_and_default() {
+        let mut d = data();
+        d.observation = Observation {
+            supported: true,
+            apps: vec![
+                app_activity(
+                    "curl.exe",
+                    2,
+                    1,
+                    1,
+                    0,
+                    &["rule-10.0.0.0/16"],
+                    &["rule-10.0.0.0/16"],
+                    false,
+                ),
+                app_activity("chrome.exe", 3, 0, 0, 3, &[], &[], true),
+            ],
+            total_connections: 5,
+            rule_ok: 1,
+            rule_miss: 1,
+            default: 3,
+            ..Default::default()
+        };
+        let bounds = Rect::new(0.0, 0.0, 1000.0, 0.0);
+        let layout = compute_layout(bounds, &d, false);
+
+        let curl = layout
+            .rect_of(&TopoNode::App("curl.exe".into()))
+            .expect("联网程序节点应出现在左列");
+        let chrome = layout
+            .rect_of(&TopoNode::App("chrome.exe".into()))
+            .expect("第二个程序也应在左列");
+        let source = layout.rect_of(&TopoNode::Source).expect("所有应用兜底节点");
+        assert!(curl.y < chrome.y && chrome.y < source.y, "程序节点排在「所有应用」之上");
+
+        // 命中规则且偏离：App → Rule 边标红、虚线。
+        let miss_edge = layout
+            .edges
+            .iter()
+            .find(|e| {
+                e.from == TopoNode::App("curl.exe".into())
+                    && e.to == Some(TopoNode::Rule("rule-10.0.0.0/16".into()))
+            })
+            .expect("偏离的连接应连向命中的规则");
+        assert!(matches!(miss_edge.tone, EdgeTone::Error));
+        assert!(miss_edge.dashed);
+
+        // 未命中任何规则的程序连向默认路由。
+        let default_edge = layout
+            .edges
+            .iter()
+            .find(|e| {
+                e.from == TopoNode::App("chrome.exe".into())
+                    && e.to == Some(TopoNode::DefaultRoute)
+            })
+            .expect("兜底流量应连向默认路由");
+        assert!(matches!(default_edge.tone, EdgeTone::Muted));
+
+        // 点击程序卡片能命中该节点。
+        let p = Point::new(curl.x + curl.width / 2.0, curl.y + curl.height / 2.0);
+        assert_eq!(hit_test(&layout, p), Some(TopoNode::App("curl.exe".into())));
+    }
+
+    #[test]
+    fn app_chain_highlights_its_rule_and_egress_without_other_branches() {
+        let mut d = data();
+        d.observation = Observation {
+            supported: true,
+            apps: vec![app_activity(
+                "curl.exe",
+                1,
+                1,
+                0,
+                0,
+                &["rule-10.0.0.0/16"],
+                &[],
+                false,
+            )],
+            ..Default::default()
+        };
+        let layout = compute_layout(Rect::new(0.0, 0.0, 1000.0, 0.0), &d, false);
+        let focus = TopoNode::App("curl.exe".into());
+        let chain = chain_for(&focus, &layout);
+        assert!(chain.nodes.contains(&TopoNode::Rule("rule-10.0.0.0/16".into())));
+        assert!(chain.nodes.contains(&TopoNode::Iface("nic0".into())));
+        assert!(!chain.nodes.contains(&TopoNode::Rule("rule-172.16.0.0/12".into())));
+        assert!(!chain.nodes.contains(&TopoNode::DefaultRoute));
+    }
+
+    #[test]
+    fn direct_nodes_link_app_to_connected_subnet_and_iface() {
+        let mut d = data();
+        d.observation = Observation {
+            supported: true,
+            apps: vec![AppActivity {
+                process: "lan.exe".into(),
+                total: 1,
+                direct: 1,
+                directs: vec![DirectHit {
+                    network: "10.0.0.0/24".into(),
+                    interface: "eth0".into(),
+                }],
+                ..Default::default()
+            }],
+            total_connections: 1,
+            direct: 1,
+            ..Default::default()
+        };
+        let layout = compute_layout(Rect::new(0.0, 0.0, 1000.0, 0.0), &d, false);
+        let direct_node = TopoNode::Direct(direct_key("10.0.0.0/24", "eth0"));
+        assert!(layout.rect_of(&direct_node).is_some(), "直连网段节点应出现在中列");
+        let app_edge = layout
+            .edges
+            .iter()
+            .find(|e| {
+                e.from == TopoNode::App("lan.exe".into()) && e.to == Some(direct_node.clone())
+            })
+            .expect("联网程序应连向它命中的系统直连网段");
+        assert!(!app_edge.dashed, "正常直连不应画成告警虚线");
+
+        let chain = chain_for(&TopoNode::App("lan.exe".into()), &layout);
+        assert!(chain.nodes.contains(&direct_node));
+        assert!(chain.nodes.contains(&TopoNode::Iface("nic0".into())));
+        assert!(!chain.nodes.contains(&TopoNode::DefaultRoute));
+    }
+
+    #[test]
+    fn default_interface_direct_subnet_uses_default_egress_without_duplicate_card() {
+        let mut d = data();
+        d.rules.clear();
+        let layout = compute_layout(Rect::new(0.0, 0.0, 1000.0, 0.0), &d, false);
+        let direct_node = TopoNode::Direct(direct_key("10.0.0.0/24", "eth0"));
+        assert!(layout.rect_of(&direct_node).is_some());
+        let edge = layout
+            .edges
+            .iter()
+            .find(|e| e.from == direct_node)
+            .expect("直连网段应有出边");
+        assert_eq!(
+            edge.to,
+            Some(TopoNode::DefaultEgress),
+            "默认接口只承载直连网段时，直连网段直接连向默认出口卡片"
+        );
+        assert!(
+            layout
+                .rect_of(&TopoNode::Iface("nic0".into()))
+                .is_none(),
+            "默认接口不应因为直连网段在右列重复出现"
+        );
+        assert!(layout.rules_empty_note.is_some());
     }
 }

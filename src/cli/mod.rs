@@ -116,8 +116,16 @@ pub struct Cli {
     #[arg(short, long, global = true)]
     pub verbose: bool,
 
+    /// 省略子命令（例如双击可执行文件）时默认启动图形界面。
     #[command(subcommand)]
-    pub command: Commands,
+    pub command: Option<Commands>,
+}
+
+/// 实际要执行的子命令：无参数默认打开图形界面总览页。
+pub fn effective_command(cli: &Cli) -> Commands {
+    cli.command
+        .clone()
+        .unwrap_or(Commands::Gui { tab: GuiTab::Overview })
 }
 
 /// `gui --tab` 的取值：启动后直接停在哪个视图。
@@ -140,7 +148,7 @@ impl GuiTab {
     }
 }
 
-#[derive(Subcommand, Debug)]
+#[derive(Subcommand, Debug, Clone)]
 pub enum Commands {
     /// 列出所有网络接口和当前默认出口
     List,
@@ -219,7 +227,8 @@ pub fn run(cli: &Cli, service: &CoreService) -> Result<i32, BackendError> {
     if cli.verbose {
         eprintln!("backend: {}", service.capabilities().platform);
     }
-    match &cli.command {
+    let command = effective_command(cli);
+    match &command {
         Commands::List => {
             let snapshot = service.inspect()?;
             print_interfaces(&snapshot, cli.verbose);
@@ -336,6 +345,23 @@ pub fn run(cli: &Cli, service: &CoreService) -> Result<i32, BackendError> {
                         ])
                     );
                 }
+                // 更具体的系统直连网段会按最长前缀优先命中，提前提醒用户。
+                let subnets = crate::backend::observe::connected_subnets(&snapshot.interfaces);
+                let shadowed = crate::backend::observe::shadowing_directs(
+                    &target.to_canonical_string(),
+                    interface.as_str(),
+                    &subnets,
+                );
+                if !shadowed.is_empty() {
+                    let list = crate::backend::observe::format_directs(&shadowed);
+                    println!(
+                        "{}",
+                        tr_args("cmd-rule-add-shadow", &[
+                            ("subnets", &list),
+                            ("interface", interface.as_str()),
+                        ])
+                    );
+                }
             }
             Ok(report.exit_code())
         }
@@ -412,6 +438,8 @@ pub fn run(cli: &Cli, service: &CoreService) -> Result<i32, BackendError> {
                 println!("  {}", tr("cmd-rule-list-empty"));
                 return Ok(0);
             }
+            let direct_subnets =
+                crate::backend::observe::connected_subnets(&snapshot.interfaces);
             for r in &config.rules {
                 let in_system = Target::parse(&r.target)
                     .ok()
@@ -428,13 +456,30 @@ pub fn run(cli: &Cli, service: &CoreService) -> Result<i32, BackendError> {
                 } else {
                     tr("cmd-rule-state-stale")
                 };
-                println!("  {} -> {}{}  {}", r.target, r.interface, metric, state);
+                let mut line = format!("  {} -> {}{}  {}", r.target, r.interface, metric, state);
+                if r.enabled {
+                    let shadowed = crate::backend::observe::shadowing_directs(
+                        &r.target,
+                        &r.interface,
+                        &direct_subnets,
+                    );
+                    if !shadowed.is_empty() {
+                        let list = crate::backend::observe::format_directs(&shadowed);
+                        line.push(' ');
+                        line.push_str(&tr_args("cmd-rule-list-shadow", &[("subnets", &list)]));
+                    }
+                }
+                println!("{line}");
             }
             Ok(0)
         }
 
         Commands::Gui { tab } => {
-            println!("{}", tr("cmd-gui-launching"));
+            // 无参数（双击）启动时控制台已被分离，不能再向 stdout 打印，
+            // 否则 Windows 上会因句柄失效触发 println 的写入失败 panic。
+            if cli.command.is_some() {
+                println!("{}", tr("cmd-gui-launching"));
+            }
             crate::gui::launch(Some(tab.to_key()), cli.lang.as_deref())
                 .map_err(BackendError::Unknown)?;
             Ok(0)
@@ -653,7 +698,45 @@ mod tests {
         Cli {
             lang: None,
             verbose: false,
-            command,
+            command: Some(command),
+        }
+    }
+
+    /// 无参数（例如双击 exe）默认等价于 `gui --tab overview`；有子命令/help/version 维持 CLI 行为。
+    #[test]
+    fn no_arguments_defaults_to_gui_and_help_stays_cli() {
+        use clap::Parser;
+
+        let bare = Cli::try_parse_from(["wishroute"]).expect("bare invocation parses");
+        assert!(bare.command.is_none(), "无子命令应解析成功");
+        assert!(matches!(
+            effective_command(&bare),
+            Commands::Gui {
+                tab: GuiTab::Overview
+            }
+        ));
+
+        let lang_only = Cli::try_parse_from(["wishroute", "--lang", "en-US"])
+            .expect("global option without subcommand parses");
+        assert!(lang_only.command.is_none(), "只带全局选项也应启动 GUI");
+
+        let list = Cli::try_parse_from(["wishroute", "list"]).expect("list parses");
+        assert!(matches!(list.command, Some(Commands::List)));
+        let explicit_gui = Cli::try_parse_from(["wishroute", "gui", "--tab", "rules"])
+            .expect("gui subcommand parses");
+        assert!(matches!(
+            explicit_gui.command,
+            Some(Commands::Gui {
+                tab: GuiTab::Rules
+            })
+        ));
+
+        // --help / --version 仍由 clap 作为 CLI 用法/版本信息处理并结束，不会打开 GUI。
+        for flag in ["--help", "--version", "-h", "-V"] {
+            assert!(
+                Cli::try_parse_from(["wishroute", flag]).is_err(),
+                "{flag} 应由 clap 直接输出并退出"
+            );
         }
     }
 

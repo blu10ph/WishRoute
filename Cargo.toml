@@ -1,6 +1,6 @@
 [package]
 name = "wishroute"
-version = "0.3.0"
+version = "0.3.2"
 edition = "2024"
 description = "随心路由 · 跨平台网络接口策略管理器"
 
@@ -25,6 +25,7 @@ windows-sys = { version = "0.101", features = [
     "Win32_Networking_WinSock",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Console",
     "Win32_System_Threading",
     "Win32_System_Registry",
 ] }

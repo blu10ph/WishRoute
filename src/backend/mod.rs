@@ -4,6 +4,7 @@
 pub mod self_inspect;
 pub mod contract;
 pub mod mock;
+pub mod observe;
 
 #[cfg(windows)]
 pub mod windows_backend;

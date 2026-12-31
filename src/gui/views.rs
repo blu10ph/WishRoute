@@ -6,6 +6,7 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use teksilo::core::widget_builder::WidgetBuilder;
 use teksilo::prelude::*;
 use teksilo::widgets::{
     Badge, Button, ButtonVariant, Card, CellContext, Column, ColumnWidth, ComboBox, Dialog,
@@ -46,6 +47,8 @@ pub(crate) struct SharedUi {
     pub(crate) interfaces_count: Signal<String>,
     pub(crate) rules_big: Signal<String>,
     pub(crate) rules_detail: Signal<String>,
+    /// 是否存在“已启用但系统路由表中缺失”的规则（决定重新下发按钮是否可点）。
+    pub(crate) has_stale: Signal<bool>,
     /// 总览拓扑图的数据快照与交互状态。
     pub(crate) topology: Signal<super::topology::TopologyData>,
     pub(crate) topo_selected: Signal<Option<super::topology::TopoNode>>,
@@ -81,6 +84,7 @@ impl Clone for SharedUi {
             interfaces_count: self.interfaces_count.clone(),
             rules_big: self.rules_big.clone(),
             rules_detail: self.rules_detail.clone(),
+            has_stale: self.has_stale.clone(),
             topology: self.topology.clone(),
             topo_selected: self.topo_selected.clone(),
             topo_hovered: self.topo_hovered.clone(),
@@ -363,6 +367,47 @@ pub(crate) fn kind_label(kind: &str) -> String {
     }
 }
 
+/// 判断是否为虚拟 / 系统内置网卡。
+///
+/// Windows 的 Hyper-V 虚拟交换机、VirtualBox Host-Only、WAN Miniport 等
+/// 在 IP Helper 里仍上报为 Ethernet 类型，单看 `kind` 会显示成“有线”，
+/// 让用户分不清物理网卡和虚拟设备。这里仅对 `ethernet` 用名称/描述中的
+/// 明确厂商或驱动特征补充识别；不改变后端上报的类型，也不影响任何路由判定。
+pub(crate) fn iface_is_virtual(info: &InterfaceInfo) -> bool {
+    if info.kind == "virtual" {
+        return true;
+    }
+    if info.kind != "ethernet" {
+        return false;
+    }
+    let mut hay = info.name.to_ascii_lowercase();
+    if let Some(desc) = &info.description {
+        hay.push(' ');
+        hay.push_str(&desc.to_ascii_lowercase());
+    }
+    const MARKERS: &[&str] = &[
+        "virtualbox",
+        "host-only",
+        "hyper-v",
+        "vethernet",
+        "vswitch",
+        "vmware",
+        "wan miniport",
+        "tap-windows",
+        "wintun",
+    ];
+    MARKERS.iter().any(|marker| hay.contains(marker))
+}
+
+/// 界面展示用的接口类型标签：把虚拟网卡从“有线”里单独标出来。
+pub(crate) fn iface_kind_label(info: &InterfaceInfo) -> String {
+    if iface_is_virtual(info) {
+        tr!(gui_iface_kind_virtual()).resolve_now()
+    } else {
+        kind_label(&info.kind)
+    }
+}
+
 /// 不可设为默认的原因码 -> 本地化文案（原因码来自 `InterfaceInfo::default_block_reason`）。
 fn block_reason_text(reason: &str) -> String {
     match reason {
@@ -382,7 +427,7 @@ fn ipv4_first(addresses: &[String]) -> String {
 
 /// 接口列表的一行：名称 + 类型 / 状态徽章 + 明细行 + 行尾“设为默认”。
 fn interface_row(shared: &SharedUi, info: &InterfaceInfo) -> Box<dyn Widget> {
-    let kind_badge = Badge::new(lit!(kind_label(&info.kind)));
+    let kind_badge = Badge::new(lit!(iface_kind_label(info)));
     let state_badge = if info.is_up {
         Badge::new(tr!(cmd_list_up()))
             .background(SurfaceRole::Sunken)
@@ -432,16 +477,18 @@ fn interface_row(shared: &SharedUi, info: &InterfaceInfo) -> Box<dyn Widget> {
             tr!(gui_iface_gateway()).resolve_now()
         ));
     }
+    // 关键连通信息（IPv4 优先）放在前面，硬件描述和 IPv6 留在后面；
+    // 一长串信息折行时用户先看到的是地址和网关，而不是网卡型号。
+    let addresses = ipv4_first(&info.addresses);
+    if !addresses.is_empty() {
+        detail.push(addresses);
+    }
     detail.push(format!("ifIndex {}", info.index));
     if let Some(speed) = info.link_speed_mbps {
         detail.push(format!("{speed} Mbps"));
     }
     if let Some(desc) = &info.description {
         detail.push(desc.clone());
-    }
-    let addresses = ipv4_first(&info.addresses);
-    if !addresses.is_empty() {
-        detail.push(addresses);
     }
     let detail_line = detail.join("   ·   ");
 
@@ -551,13 +598,15 @@ fn view_rules(shared: &SharedUi) -> Box<dyn Widget> {
         let shared = shared.clone();
         Button::new(tr!(gui_rules_reapply()))
             .variant(ButtonVariant::Tinted)
+            .enabled(shared.has_stale.clone())
             .on_activate_fn(move |_ctx| reapply_stale_rules(&shared))
     };
 
     Box::new(Padding::uniform(20.0).child(
         VStack::new()
             .spacing(12.0)
-            .child(TextWidget::new(tr!(gui_rules())).style(TextStyleRole::BodyBold))
+            // 页内标题与左侧导航保持一致（导航叫“路由规则”，页内不再叫“目标规则”）。
+            .child(TextWidget::new(tr!(gui_nav_rules())).style(TextStyleRole::BodyBold))
             .child(
                 TextWidget::new(tr!(gui_rules_sub()))
                     .style(TextStyleRole::Small)
@@ -639,8 +688,21 @@ fn rule_table(shared: &SharedUi) -> TableView<RuleRowData> {
                 let shared = shared.clone();
                 move |row: &RuleRowData, _cell: &CellContext| {
                     let state = Signal::new(row.enabled);
+                    let label = format!(
+                        "{}: {}",
+                        tr!(gui_rules_col_enabled()).resolve_now(),
+                        row.target
+                    );
                     let handler = toggle_rule_handler(&shared, row.clone(), state.clone());
-                    Box::new(Toggle::new(state).on_change(handler)) as Box<dyn Widget>
+                    // 表格列头只提供视觉上下文；无障碍节点必须自带名字。
+                    // `.label()` 会把文字画在开关旁边撑爆固定列宽，所以用
+                    // `labelled_externally()` + `access_label()` 只设置名称。
+                    Box::new(
+                        Toggle::new(state)
+                            .on_change(handler)
+                            .labelled_externally()
+                            .access_label(lit!(label)),
+                    ) as Box<dyn Widget>
                 }
             },
         )
@@ -653,14 +715,18 @@ fn rule_table(shared: &SharedUi) -> TableView<RuleRowData> {
                     Badge::new(tr!(cmd_rule_state_disabled()))
                         .background(SurfaceRole::Sunken)
                         .text_role(TextRole::Secondary)
-                } else if row.in_system {
-                    Badge::new(tr!(cmd_rule_state_active()))
-                        .background(SurfaceRole::Sunken)
-                        .text_role(TextRole::Success)
-                } else {
+                } else if !row.in_system {
                     Badge::new(tr!(cmd_rule_state_stale()))
                         .background(SurfaceRole::Sunken)
                         .text_role(TextRole::Error)
+                } else if !row.shadowed.is_empty() {
+                    Badge::new(tr!(gui_topo_badge_shadowed()))
+                        .background(SurfaceRole::Sunken)
+                        .text_role(TextRole::Warning)
+                } else {
+                    Badge::new(tr!(cmd_rule_state_active()))
+                        .background(SurfaceRole::Sunken)
+                        .text_role(TextRole::Success)
                 };
                 Box::new(badge) as Box<dyn Widget>
             },
@@ -946,22 +1012,49 @@ fn add_rule_apply(shared: &SharedUi, ctx: &mut EventContext) {
     match crate::elevation::run_with_broker(&shared.service, &plan) {
         Ok(report) if report.is_success() => {
             // GUI 添加的规则同时持久化（设计文档 §5.3 常用规则）。
+            let canonical = target.to_canonical_string();
+            let shadowed = shared
+                .service
+                .inspect()
+                .ok()
+                .map(|snap| {
+                    let subnets = crate::backend::observe::connected_subnets(&snap.interfaces);
+                    crate::backend::observe::shadowing_directs(
+                        &canonical,
+                        &info.name,
+                        &subnets,
+                    )
+                })
+                .unwrap_or_default();
+            let subnets_text = crate::backend::observe::format_directs(&shadowed);
             let mut config = crate::config::load_config().unwrap_or_default();
             config.upsert_rule(crate::config::PersistedRule {
-                target: target.to_canonical_string(),
+                target: canonical,
                 interface: info.name.clone(),
                 metric: metric_value,
                 enabled: true,
             });
             let _ = crate::config::save_config(&config);
-            shared.set_status(
-                tr!(gui_status_rule_added(
-                    target = target_text.clone(),
-                    interface = info.name.clone(),
-                ))
-                .resolve_now(),
-                TextRole::Success,
-            );
+            if shadowed.is_empty() {
+                shared.set_status(
+                    tr!(gui_status_rule_added(
+                        target = target_text.clone(),
+                        interface = info.name.clone(),
+                    ))
+                    .resolve_now(),
+                    TextRole::Success,
+                );
+            } else {
+                shared.set_status(
+                    tr!(gui_status_rule_added_shadow(
+                        target = target_text.clone(),
+                        interface = info.name.clone(),
+                        subnets = subnets_text,
+                    ))
+                    .resolve_now(),
+                    TextRole::Warning,
+                );
+            }
             shared.target_input.set(String::new());
             shared.metric_input.set(String::new());
             (shared.refresh)();
@@ -1024,8 +1117,12 @@ fn view_settings(shared: &SharedUi) -> Box<dyn Widget> {
                     HStack::new()
                         .spacing(10.0)
                         .child(
+                            // 右侧已有可见的“自动刷新”文字，无障碍名称通过
+                            // access_label 提供，避免 `.label()` 再画一份。
                             Toggle::new(shared.auto_refresh.clone())
-                                .on_change(on_auto_refresh_handler(shared)),
+                                .on_change(on_auto_refresh_handler(shared))
+                                .labelled_externally()
+                                .access_label(tr!(gui_settings_auto_refresh())),
                         )
                         .child(TextWidget::new(tr!(gui_settings_auto_refresh())))
                         .child(Spacer::new())

@@ -68,7 +68,7 @@ wishroute --verbose list
 # 删除目标规则
 wishroute rule-remove <规则 ID>
 
-# 启动图形界面
+# 启动图形界面（直接双击 exe，或不带子命令运行 wishroute，也会默认打开总览页）
 wishroute gui
 
 # 启动后直接停在指定视图（overview / interfaces / rules / settings）
@@ -172,6 +172,8 @@ lib.rs                # CoreService 核心服务
 
 **默认出口用接口跃点数实现。** Windows 选默认出口比较的是 `接口跃点数 + 路由 metric 偏移`，而 DHCP / 自动跃点数会在链路变化时重新发布各接口自己的 `0.0.0.0/0` 路由。因此只改一条默认路由行既不可靠也不合法：`SetIpForwardEntry2` 要求 `DestinationPrefix` 与 `NextHop` 必须匹配“指定接口上”的既有路由，并且行的 `InterfaceLuid` 优先于 `InterfaceIndex`（沿用旧接口的 LUID 会把写入打到旧接口上）。WishRoute 改为写目标接口的 IPv4 跃点数（等价于 `netsh interface ipv4 set interface <adapter> metric=N`，同时关闭该接口的自动跃点数，否则系统会按链路速度改回去），再读回“有效跃点数最优的默认路由是否落在目标接口”确认收敛，未收敛或中途失败就按快照还原被改动的跃点数。跃点数属于接口配置，改动在重连与重启后仍然有效。
 
+**默认出口 = 默认路由 `0.0.0.0/0`。** 切换默认出口只改变默认路由的优先级，不会删除其它网卡的系统直连（on-link）路由；同网段的局域网流量仍然直接走对应接口。WishRoute 把这些直连网段纳入选路模型：最长前缀匹配时直连网段会先于宽泛规则和默认路由命中。总览拓扑的中列会列出各接口的系统直连网段，接口详情显示所属网段；会被更具体直连网段抢先覆盖的规则在规则卡片、规则列表、详情面板以及 CLI `rule-add` / `rule-list` 中都会给出提示。
+
 查看与手工回退：
 
 ```powershell
@@ -187,6 +189,8 @@ netsh interface ipv4 set interface "WLAN" metric=35
 **规则是活动路由。** `CreateIpForwardEntry2` 写入的目标路由只进活动路由表，接口断开重连或系统重启后会被清除，而配置里的规则仍代表用户意图。GUI 的「重新下发失效规则」与 CLI 的 `rule-apply` 负责补齐缺失条目；已启用但系统中不存在的规则标记为“失效”。
 
 **状态刷新。** GUI 每 5 秒自动重读（设置页可关闭，写入 `auto_refresh`）；读取失败时列表保留上次内容并显式提示“刷新失败……可能是过期数据”，不会静默停在旧状态。
+
+**联网程序核对（总览左列）。** 每次刷新同时枚举活动 TCP 连接（Windows：`GetExtendedTcpTable` 带 owning PID，进程名来自 `QueryFullProcessImageNameW`），按「远端地址最长前缀匹配」在目标规则与各接口的系统直连网段之间选出命中项（更具体者优先），未命中任何规则或直连网段时才归到默认路由，再用连接的**实际本地地址**对应到接口，判断实际出口是否等于命中项指定接口；本地地址匹配不到网卡时退回 `GetBestInterfaceEx` 路由查询，仍无法确认则标为待确认而不是“已按规则”。左列按进程聚合显示连接数与核对结果（偏离规则标红，卡片与规则的连线同样标红或红色虚线；命中系统直连网段且实际出口一致时显示为局域网直连并连向对应网段），点击程序可在详情面板看到逐条连接：远端、规则或直连网段、期望接口与实际接口。自动刷新走同一套 5 秒节流 / `auto_refresh` 开关，手动「刷新全部」也会立即重测。当前只核对 TCP（UDP 无可靠远端信息），非 Windows 平台暂不支持进程级观测并在界面明确说明。
 
 **界面布局。** 窗口默认 1080×720、最小 1000×620。页签内容**跟随窗口宽度伸缩**：`TabWidget` 的内容面板是 `Expand::respect_intrinsic()`（上报 `shrink = 0`），只要页面固有宽度大于面板能给宽度，压缩就传不进来、多出的部分被窗口右边缘裁掉；所以页面外层用 `Expand::horizontal()`（固有宽度按 0 计、`flex = 1`）吃满面板，`MaxSize(1400)` 只作超宽显示器下的可读性上限，`Shrinkable(min_width)` 兜住极窄窗口。注意顺序不能反：`MaxSize` 套在 `Expand` 外面会把开放测量变成 `Some(1400)` 交给 `Expand`，实测 `TabPane w=1400` 直接顶出窗口。接口行两排式：上排「接口名（上限 260px，空间不足先压缩这一列，最低 120px，超出显示省略号）+ 类型 / 状态徽章 + 行尾「设为默认」按钮」，下排「网络名 · 网关 · 速率 · ifIndex · 描述」按真实宽度自动换行。列表区用 `Expand` 吃满面板剩余高度——此前 `ScrollArea` 拿不到高度提议时回退成固定 200px，可视区域远小于面板高度（现在 1080×720 下视口 876×480，卡片右边缘 1060、按钮 x=899..1039）。回归测试：`every_tab_fits_the_smallest_window` 检查四个页签在 1080×720 / 1000×620 下无内容越界，`interfaces_card_tracks_window_width` 检查卡片确实随窗口变宽（1000→828、1600→1428），`interfaces_list_fills_panel_and_fits_window` 检查列表吃满面板高度、按钮不越界、卡片不被压扁；`dump_real_interfaces_layout`（`#[ignore]`，可用 `WISHROUTE_DUMP_W/H` 改尺寸）用本机真实网卡打印整棵布局树。另外 `wishroute gui --tab interfaces` 可直接停在指定视图，便于截图与自动化核对。
 
